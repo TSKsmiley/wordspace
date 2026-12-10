@@ -29,7 +29,7 @@ Needs CMake 3.17+, a C++17 compiler, Godot 4.7 and Claude Code (`claude`, logged
 git clone --recursive https://github.com/TSKsmiley/wordspace
 cd wordspace
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
-cmake --build build -j
+cmake --build build -j4   # a bare -j compiles all of godot-cpp at once and can run out of RAM
 ```
 
 The library lands in `game/bin/`. Open `game/` in Godot 4.7 and run it, with SteamVR running for VR, or run flatscreen:
