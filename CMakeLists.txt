@@ -61,6 +61,8 @@ add_library(wordspace SHARED
     src/behavior.cpp
     src/behavior_host.cpp
     src/script_check.cpp
+    src/prefabs.cpp
+    src/library.cpp
     src/json_util.cpp
     src/world_tools.cpp
     src/world_tools_models.cpp

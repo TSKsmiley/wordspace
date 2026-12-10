@@ -59,6 +59,12 @@ Claude can give objects behaviour by writing GDScript while you watch: "make tha
 - **Undo:** the world (Objects and WorldBehaviors) and the behavior files are snapshotted when each request goes to Claude; requests that changed nothing leave no step. "Undo that" rolls back the whole last request. The world folder is also a git repo with one commit per request.
 - Claude gets `behavior_events` (errors, behaviors switched off) in the next request's `<context>`.
 - MCP tools: `attach_behavior`, `detach_behavior`, `list_behaviors`, `check_script`, `get_errors`, `undo`.
+- **Controller input for behaviors:** `is_pressed`, `just_pressed`, `just_released`, `get_value`, `get_stick`, `aim_ray`, `aim_hit`, `is_pointing_at`, `clicked`, `rumble`. In flatscreen the crosshair is both hands: left mouse or Enter = trigger, F = grip, 1 = A/X, 2 = B/Y, Tab = menu, arrows = stick.
+- Claude Code gets the behavior API in its system prompt and runs with only Read/Glob/Grep/Edit/Write as built-in tools, in `dontAsk` mode with reads and writes blocked outside the world folder (writes only under `behaviors/`).
+
+### Prefabs and "save that"
+
+Ready-made interactive pieces in C++ (`src/prefabs.cpp`) that Claude drops in with `insert_prefab` when the user doesn't ask for anything specific: `push_button` (`pressed`, `released`), `toggle_switch` (`toggled(on)`), `slider` and `lever` (`value_changed(value)`), `tv` (the retro sunset screen Claude made in the first VR session, `game/assets/shaders/tv_screen.gdshader`, with a CRT or smart-TV power animation) and `power_button` (toggles a target, glows green/red). Click them with the trigger while pointing, or poke them in VR; behaviors connect to their signals. `save_prefab` stores any object, with its behaviors' source, in `user://library/`, shared by all worlds; `list_prefabs` and `insert_prefab` cover both.
 
 Tests: `tools/test_behaviors.py --godot /path/to/godot` runs the app headless with a dummy Claude and drives the MCP tools (45 checks: attach, hot reload, compile and runtime errors, watchdog, undo, git). The checker has unit tests: `cmake -B build -DWORDSPACE_TESTS=ON && cmake --build build --target script_check_test && build/script_check_test`.
 

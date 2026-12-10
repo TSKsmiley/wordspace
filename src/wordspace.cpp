@@ -166,7 +166,7 @@ void Wordspace::_ready() {
 		rs.status = [this](const String &t) { set_status(t); };
 		room.setup(rs);
 	}
-	behaviors.setup({ this, objects_root, camera, left_hand, right_hand, [this](const String &t) { set_status(t); } }, "user://worlds/default");
+	behaviors.setup({ this, objects_root, camera, left_hand, right_hand, [this](const String &t) { set_status(t); }, xr_active }, "user://worlds/default");
 	{
 		wordspace::WorldTools::Setup ws;
 		ws.root = this;
@@ -462,6 +462,9 @@ void Wordspace::start_claude() {
 		"--strict-mcp-config",
 		"--allowedTools", allowed_csv,
 		"--disallowedTools", "Bash",
+		"--tools", "Read,Glob,Grep,Edit,Write", // the only built-in tools: files in the world folder
+		"--permission-mode", "dontAsk", // anything not allowed above is refused, never prompted
+		"--settings", BehaviorHost::claude_settings(), // file tools stay inside the world folder
 		"--append-system-prompt", std::string(SYSTEM_PROMPT) + BehaviorHost::system_prompt() + wordspace::RoomTools::system_prompt(),
 	};
 
