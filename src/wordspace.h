@@ -154,6 +154,9 @@ private:
 	AudioStreamPlayer *voice_player = nullptr;
 	Ref<AudioStreamGeneratorPlayback> voice_playback;
 	std::vector<float> voice_buf;
+	bool voice_speaking = false;
+	double voice_last_audio = 0.0;
+	size_t voice_samples = 0;
 	Node3D *objects_root = nullptr;
 
 	BehaviorHost behaviors; // live behaviors, error feedback, watchdog, undo (behavior_host.h)

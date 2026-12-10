@@ -686,8 +686,19 @@ void Wordspace::update_tts() {
 	}
 	size_t n = voice.take(voice_buf, (size_t)space);
 	if (n == 0) {
+		if (voice_speaking && uptime - voice_last_audio > 0.5) {
+			voice_speaking = false;
+			UtilityFunctions::print(vformat("[tts] done speaking, %.1f s of audio", voice_samples / (double)voice.sample_rate()));
+		}
 		return;
 	}
+	if (!voice_speaking) {
+		voice_speaking = true;
+		voice_samples = 0;
+		UtilityFunctions::print("[tts] speaking");
+	}
+	voice_samples += n;
+	voice_last_audio = uptime;
 	PackedVector2Array frames;
 	frames.resize((int64_t)n);
 	Vector2 *w = frames.ptrw();
