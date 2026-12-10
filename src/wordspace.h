@@ -143,6 +143,7 @@ private:
 	Label3D *reply_label = nullptr; // left wrist in VR (camera HUD on flatscreen)
 	std::vector<Node3D *> fallback_controller_meshes; // hidden once the runtime gives real models
 	std::vector<Node3D *> render_model_managers;
+	bool render_model_logged = false;
 
 	// Turn progress, shown while Claude works so a long turn never looks frozen.
 	int turns_pending = 0; // requests sent minus results received

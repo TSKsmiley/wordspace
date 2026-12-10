@@ -824,10 +824,32 @@ void Wordspace::update_tts() {
 }
 
 void Wordspace::update_controller_models() {
-	// Once the runtime hands us a real controller model, hide the stand-in.
+	// Once the runtime hands us its real controller models (XR_EXT_render_model, the
+	// actual Steam Frame controllers), hide the stand-ins. Log what happened, once.
+	if (!xr_active) {
+		return;
+	}
+	if (!render_model_logged && uptime > 5.0) {
+		render_model_logged = true;
+		bool active = false;
+		if (Engine::get_singleton()->has_singleton("OpenXRRenderModelExtension")) {
+			active = Engine::get_singleton()->get_singleton("OpenXRRenderModelExtension")->call("is_active");
+		}
+		UtilityFunctions::print(active ? "[controllers] runtime render models are available (XR_EXT_render_model)"
+										: "[controllers] the runtime offers no render models (XR_EXT_render_model); using stand-ins");
+	}
 	for (size_t i = 0; i < render_model_managers.size() && i < fallback_controller_meshes.size(); i++) {
-		bool real = render_model_managers[i]->get_child_count() > 0;
-		fallback_controller_meshes[i]->set_visible(!real);
+		int n = render_model_managers[i]->get_child_count();
+		bool real = n > 0;
+		if (real == fallback_controller_meshes[i]->is_visible()) {
+			fallback_controller_meshes[i]->set_visible(!real);
+			if (real) {
+				Node *m = render_model_managers[i]->get_child(0);
+				String path = m->has_method("get_top_level_path") ? String(m->call("get_top_level_path")) : String();
+				UtilityFunctions::print(vformat("[controllers] %s: showing the runtime's controller model (%s, %d node%s)",
+						i == 0 ? "left" : "right", path, n, n == 1 ? "" : "s"));
+			}
+		}
 	}
 }
 
