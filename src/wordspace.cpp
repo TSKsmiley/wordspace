@@ -2,6 +2,9 @@
 
 #include <godot_cpp/classes/box_mesh.hpp>
 #include <godot_cpp/classes/box_shape3d.hpp>
+#include <godot_cpp/classes/audio_stream_generator.hpp>
+#include <godot_cpp/classes/capsule_mesh.hpp>
+#include <godot_cpp/classes/torus_mesh.hpp>
 #include <godot_cpp/classes/collision_shape3d.hpp>
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/directional_light3d.hpp>
@@ -54,7 +57,11 @@ const char *SYSTEM_PROMPT =
 		"normal so it rests on the surface. The text comes from speech recognition and can contain mishearings: "
 		"read it as the closest sensible command for this world (for example \"move this air\" after pointing means "
 		"\"move this there\"), and if it still makes no sense, ask in a few words instead of guessing big. "
-		"Reply in one short sentence, because the reply is shown in the headset.";
+		"Your text replies are spoken aloud to the user and shown on their wrist, so reply in one or two short plain "
+		"sentences with no markdown, lists or code. The user waits while you work and sees each tool call as progress, "
+		"so be quick: think briefly, and build anything made of several parts with ONE create_node call that has nested "
+		"children (a sofa is one call, not dozens of spawn_cube calls). If a request will take a while, first say in a few "
+		"words what you are about to do.";
 
 std::string to_std(const String &s) {
 	CharString cs = s.utf8();
@@ -146,7 +153,7 @@ void Wordspace::_ready() {
 		ws.head = camera;
 		ws.left_hand = left_hand;
 		ws.right_hand = right_hand;
-		ws.protected_nodes = { origin, camera, left_hand, right_hand, status_label };
+		ws.protected_nodes = { origin, camera, left_hand, right_hand, status_label, reply_label };
 		ws.mcp = &mcp;
 		ws.hands_tracked = xr_active;
 		ws.world_dir = ProjectSettings::get_singleton()->globalize_path("user://worlds/default");
@@ -155,6 +162,7 @@ void Wordspace::_ready() {
 	start_mcp();
 	start_claude();
 	setup_voice();
+	setup_tts(user_args);
 	for (const String &a : user_args) {
 		if (a.begins_with("--seed-cube=")) {
 			// Test helper: start with a cube in the world, e.g. --seed-cube=0,0.15,-2
@@ -169,6 +177,7 @@ void Wordspace::_ready() {
 }
 
 void Wordspace::_exit_tree() {
+	voice.stop();
 	claude.stop();
 	mcp.stop();
 	behaviors.shutdown();
@@ -208,6 +217,50 @@ void Wordspace::build_rig() {
 		ray->set_material_override(mat);
 		c->add_child(ray);
 
+		// The real controller model, if the runtime offers one (XR_EXT_render_model).
+		if (xr_active && ClassDB::class_exists("OpenXRRenderModelManager")) {
+			Node3D *models = Object::cast_to<Node3D>(ClassDB::instantiate("OpenXRRenderModelManager"));
+			if (models) {
+				models->set_name("ControllerModel");
+				models->set("tracker", String(tracker) == "left_hand" ? 2 : 3);
+				models->set("make_local_to_pose", "aim");
+				c->add_child(models);
+				render_model_managers.push_back(models);
+			}
+		}
+		// A simple stand-in controller: a grip angled down from the aim point and a
+		// ring around the top, so you can see your hands until a real model loads.
+		Ref<StandardMaterial3D> body_mat;
+		body_mat.instantiate();
+		body_mat->set_albedo(Color(0.16, 0.17, 0.2));
+		body_mat->set_roughness(0.5);
+		Node3D *body = memnew(Node3D);
+		body->set_name("ControllerStandIn");
+		c->add_child(body);
+		MeshInstance3D *grip = memnew(MeshInstance3D);
+		Ref<CapsuleMesh> grip_mesh;
+		grip_mesh.instantiate();
+		grip_mesh->set_radius(0.018);
+		grip_mesh->set_height(0.13);
+		grip->set_mesh(grip_mesh);
+		grip->set_material_override(body_mat);
+		grip->set_position(Vector3(0, -0.045, 0.06));
+		grip->set_rotation_degrees(Vector3(-35, 0, 0));
+		body->add_child(grip);
+		MeshInstance3D *ring = memnew(MeshInstance3D);
+		Ref<TorusMesh> ring_mesh;
+		ring_mesh.instantiate();
+		ring_mesh->set_inner_radius(0.03);
+		ring_mesh->set_outer_radius(0.042);
+		ring->set_mesh(ring_mesh);
+		Ref<StandardMaterial3D> ring_mat = body_mat->duplicate();
+		ring_mat->set_albedo(String(tracker) == "left_hand" ? Color(0.35, 0.6, 1.0) : Color(1.0, 0.55, 0.3));
+		ring->set_material_override(ring_mat);
+		ring->set_position(Vector3(0, 0.0, 0.02));
+		ring->set_rotation_degrees(Vector3(60, 0, 0));
+		body->add_child(ring);
+		fallback_controller_meshes.push_back(body);
+
 		c->connect("button_pressed", Callable(this, "on_controller_button").bind(String(tracker)));
 		c->connect("button_released", Callable(this, "on_controller_button_released").bind(String(tracker)));
 		return c;
@@ -228,16 +281,34 @@ void Wordspace::build_rig() {
 		add_child(hud);
 	}
 
-	status_label = memnew(Label3D);
-	status_label->set_name("Status");
-	status_label->set_position(Vector3(0, -0.25, -1.0));
-	status_label->set_pixel_size(0.0012);
-	status_label->set_font_size(32);
-	status_label->set_width(900);
-	status_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
-	status_label->set_draw_flag(Label3D::FLAG_DISABLE_DEPTH_TEST, true);
-	status_label->set_layer_mask(wordspace::WorldTools::HUD_LAYER); // left out of capture_view screenshots
-	camera->add_child(status_label);
+	// Two small panels. In VR they sit on the wrists: status (listening, thinking,
+	// working...) on the right, Claude's reply on the left, so they stay out of the
+	// way until you glance at them. On flatscreen they sit in the camera view.
+	auto make_panel = [&](const char *name, Node3D *parent, const Vector3 &pos, double pixel, int width) {
+		Label3D *l = memnew(Label3D);
+		l->set_name(name);
+		l->set_position(pos);
+		l->set_pixel_size(pixel);
+		l->set_font_size(32);
+		l->set_outline_size(10);
+		l->set_width(width);
+		l->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+		l->set_draw_flag(Label3D::FLAG_DISABLE_DEPTH_TEST, true);
+		l->set_billboard_mode(xr_active ? BaseMaterial3D::BILLBOARD_ENABLED : BaseMaterial3D::BILLBOARD_DISABLED);
+		l->set_layer_mask(wordspace::WorldTools::HUD_LAYER); // left out of capture_view screenshots
+		parent->add_child(l);
+		return l;
+	};
+	if (xr_active) {
+		// Above the back of the controller, by the wrist.
+		status_label = make_panel("Status", right_hand, Vector3(0, 0.06, 0.13), 0.00035, 520);
+		reply_label = make_panel("Reply", left_hand, Vector3(0, 0.08, 0.13), 0.00035, 620);
+		reply_label->set_vertical_alignment(VERTICAL_ALIGNMENT_BOTTOM);
+	} else {
+		status_label = make_panel("Status", camera, Vector3(0, -0.25, -1.0), 0.0012, 900);
+		reply_label = make_panel("Reply", camera, Vector3(0, 0.32, -1.0), 0.0010, 1100);
+		reply_label->set_modulate(Color(0.85, 0.95, 1.0));
+	}
 	set_status("Starting...");
 }
 
@@ -384,6 +455,9 @@ void Wordspace::_process(double p_delta) {
 	record_pose();
 	update_voice(p_delta);
 	poll_claude();
+	update_turn_status();
+	update_tts();
+	update_controller_models();
 }
 
 void Wordspace::poll_claude() {
@@ -411,17 +485,55 @@ void Wordspace::poll_claude() {
 				if (btype == "text") {
 					String text = block.get("text", "");
 					UtilityFunctions::print("[claude] ", text);
-					set_status(text);
+					show_reply(text);
 				} else if (btype == "tool_use") {
 					UtilityFunctions::print("[claude] tool ", block.get("name", ""), " ", JSON::stringify(block.get("input", Dictionary())));
+					turn_tool_calls++;
+					turn_last_tool = String(block.get("name", "")).replace("mcp__wordspace__", "").replace("_", " ");
+					next_status_refresh = 0.0;
 				}
 			}
 		} else if (type == "result") {
 			UtilityFunctions::print("[claude] turn done in ", ev.get("duration_ms", 0), " ms, error: ", ev.get("is_error", false));
 			clear_ghosts_at = uptime + 1.5;
 			behaviors.end_turn();
+			turns_pending = std::max(0, turns_pending - 1);
+			if (ev.get("is_error", false)) {
+				set_status("Something went wrong: " + String(ev.get("result", "")).substr(0, 120));
+			} else {
+				set_status(turns_pending > 0 ? "Next request..." : String(xr_active ? "Ready. Hold B or Y to talk." : "Ready. Hold Space to talk."));
+			}
+			turn_started = uptime;
+			turn_tool_calls = 0;
+			turn_last_tool = "";
 		}
 	}
+}
+
+void Wordspace::show_reply(const String &p_text) {
+	if (reply_label) {
+		reply_label->set_text(p_text);
+	}
+	voice.say(to_std(p_text));
+}
+
+void Wordspace::update_turn_status() {
+	// While Claude works, keep the status moving so a long turn never looks frozen.
+	if (turns_pending <= 0 || talking || finish_at >= 0.0 || uptime < next_status_refresh) {
+		return;
+	}
+	next_status_refresh = uptime + 0.5;
+	int secs = (int)(uptime - turn_started);
+	String line;
+	if (turn_tool_calls == 0) {
+		line = vformat("Thinking... %d s", secs);
+	} else {
+		line = vformat("Working: %d step%s, %d s\nlast: %s", turn_tool_calls, turn_tool_calls == 1 ? "" : "s", secs, turn_last_tool);
+	}
+	if (turns_pending > 1) {
+		line += vformat("\n%d more request%s queued", turns_pending - 1, turns_pending == 2 ? "" : "s");
+	}
+	set_status("\"" + turn_request + "\"\n" + line);
 }
 
 void Wordspace::set_status(const String &p_text) {
@@ -508,7 +620,89 @@ void Wordspace::send_with_context(const String &p_text, const json &p_pointing) 
 		set_status("Claude Code is not running");
 		return;
 	}
-	set_status("\"" + p_text + "\"\nThinking...");
+	if (turns_pending == 0) {
+		turn_started = uptime;
+		turn_tool_calls = 0;
+		turn_last_tool = "";
+		turn_request = p_text;
+		set_status("\"" + p_text + "\"\nThinking...");
+	} else {
+		set_status("\"" + p_text + "\"\nQueued: Claude will do this next");
+	}
+	turns_pending++;
+	next_status_refresh = uptime + 1.0;
+}
+
+void Wordspace::setup_tts(const PackedStringArray &p_args) {
+	// Claude's replies are spoken with piper. --mute turns this off; --piper= and
+	// --voice= pick the program and the .onnx voice.
+	String home = OS::get_singleton()->get_environment("HOME");
+	String piper_home = home + "/.local/share/wordspace-piper";
+	String piper = "", model = piper_home + "/en_US-lessac-medium.onnx";
+	for (const String &a : p_args) {
+		if (a == "--mute") {
+			return;
+		} else if (a.begins_with("--piper=")) {
+			piper = a.substr(8);
+		} else if (a.begins_with("--voice=")) {
+			model = a.substr(8);
+		}
+	}
+	if (piper.is_empty()) {
+		// Prefer the copy in our own folder; Steam launches often have a minimal PATH.
+		piper = FileAccess::file_exists(piper_home + "/venv/bin/piper") ? piper_home + "/venv/bin/piper" : String("piper");
+	}
+	if (!FileAccess::file_exists(model)) {
+		String local = ProjectSettings::get_singleton()->globalize_path("res://models/en_US-lessac-medium.onnx");
+		if (FileAccess::file_exists(local)) {
+			model = local;
+		}
+	}
+	std::string error;
+	if (!voice.start(to_std(piper), to_std(model), error)) {
+		UtilityFunctions::print("[tts] spoken replies are off: " + to_godot(error) + " (see README)");
+		return;
+	}
+	Ref<AudioStreamGenerator> gen;
+	gen.instantiate();
+	gen->set_mix_rate(voice.sample_rate());
+	gen->set_buffer_length(0.5);
+	voice_player = memnew(AudioStreamPlayer);
+	voice_player->set_name("Voice");
+	voice_player->set_stream(gen);
+	add_child(voice_player);
+	voice_player->play();
+	voice_playback = voice_player->get_stream_playback();
+	UtilityFunctions::print(vformat("[tts] piper voice %s at %d Hz", model, voice.sample_rate()));
+}
+
+void Wordspace::update_tts() {
+	if (voice_playback.is_null()) {
+		return;
+	}
+	int space = voice_playback->get_frames_available();
+	if (space <= 0) {
+		return;
+	}
+	size_t n = voice.take(voice_buf, (size_t)space);
+	if (n == 0) {
+		return;
+	}
+	PackedVector2Array frames;
+	frames.resize((int64_t)n);
+	Vector2 *w = frames.ptrw();
+	for (size_t i = 0; i < n; i++) {
+		w[i] = Vector2(voice_buf[i], voice_buf[i]);
+	}
+	voice_playback->push_buffer(frames);
+}
+
+void Wordspace::update_controller_models() {
+	// Once the runtime hands us a real controller model, hide the stand-in.
+	for (size_t i = 0; i < render_model_managers.size() && i < fallback_controller_meshes.size(); i++) {
+		bool real = render_model_managers[i]->get_child_count() > 0;
+		fallback_controller_meshes[i]->set_visible(!real);
+	}
 }
 
 json Wordspace::tool_definitions() const {

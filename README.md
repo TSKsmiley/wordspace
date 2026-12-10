@@ -34,7 +34,20 @@ godot --path game --xr-mode off -- --flat \
 
 `--hear=` plays a WAV as if spoken, 2.5 s after start. Use piper for clips if you can: whisper hears espeak's "there" as "air". `--aim=t:x,y,z;...` turns the crosshair to look at a world point at each time (seconds from the start of the clip). The pose for each word is taken 150 ms before the word starts, so switch the aim at least 150 ms before it. `--seed-cube=x,y,z` starts with a green cube.
 
-## Milestone 2: live behaviors (branch `claude/project-thread-uql1x6`)
+## Spoken replies, wrist panels and controllers
+
+- Claude's replies are spoken aloud with [piper](https://github.com/OHF-Voice/piper1-gpl), a fast local neural voice, and shown on a panel above your **left wrist**. Pressing push-to-talk cuts the voice off.
+- Your **right wrist** shows the status: listening (with the live transcript), thinking (with a timer), working (steps so far and the last tool), queued (if you talk while Claude is still busy), or an error.
+- Controllers are drawn in the game. If the OpenXR runtime offers real controller models (`XR_EXT_render_model`) those are used; otherwise a simple stand-in is drawn.
+- Set up the voice once:
+  ```sh
+  python -m venv ~/.local/share/wordspace-piper/venv
+  ~/.local/share/wordspace-piper/venv/bin/pip install piper-tts
+  cd ~/.local/share/wordspace-piper && venv/bin/python -m piper_tts.download_voices en_US-lessac-medium
+  ```
+- Flags: `--mute` (no voice), `--piper=PATH`, `--voice=MODEL.onnx`. Without piper the app still runs, just silently.
+
+## Milestone 2: live behaviors
 
 Claude can give objects behaviour by writing GDScript while you watch: "make that cube spin", "make the ball follow me".
 

@@ -293,6 +293,7 @@ void Wordspace::talk_begin() {
 	}
 	talking = true;
 	finish_at = -1.0;
+	voice.interrupt(); // stop talking over the user
 	talk_start_usec = Time::get_singleton()->get_ticks_usec();
 	if (inject_audio.empty()) {
 		talk_audio_rate = mic_rate;

@@ -1,5 +1,7 @@
 #include "speech.h"
 
+#include <cmath>
+
 #include <whisper.h>
 
 #include <algorithm>
@@ -30,9 +32,17 @@ bool SpeechRecognizer::load_model(const std::string &path, std::string &error) {
 	}
 	quit = false;
 	worker = std::thread(&SpeechRecognizer::worker_loop, this);
-	// Warm-up pass on silence: the first GPU pass compiles shaders and can take
-	// seconds, so do it now instead of on the user's first command.
-	submit(-1, std::vector<float>(16000, 0.0f), false);
+	// Warm-up passes: the first GPU passes compile shaders and can take seconds,
+	// so do them now instead of on the user's first command. Pure silence skips
+	// most of the decoder, so use a quiet buzz the decoder has to work on, at two
+	// clip lengths (each length is its own encoder shape).
+	for (float seconds : { 1.2f, 3.0f }) {
+		std::vector<float> buzz((size_t)(16000 * seconds));
+		for (size_t i = 0; i < buzz.size(); i++) {
+			buzz[i] = 0.05f * std::sin(i * 0.12f) * std::sin(i * 0.0009f);
+		}
+		submit(-1, buzz, seconds > 2.0f); // one final and one live job, so neither replaces the other
+	}
 	return true;
 }
 
@@ -120,6 +130,7 @@ Transcript SpeechRecognizer::run(int request_id, const std::vector<float> &pcm, 
 	out.is_final = is_final;
 
 	// whisper needs at least ~1 s of audio; pad short clips with silence.
+	const double spoken_seconds = pcm.size() / 16000.0;
 	std::vector<float> audio = pcm;
 	if (audio.size() < 16000 + 1600) {
 		audio.resize(16000 + 1600, 0.0f);
@@ -145,6 +156,10 @@ Transcript SpeechRecognizer::run(int request_id, const std::vector<float> &pcm, 
 	p.token_timestamps = true;
 	p.max_len = 1;
 	p.split_on_word = true;
+	// No temperature fallback. When whisper decides a pass "failed" (often because
+	// it repeated itself) it decodes the whole clip again at higher temperatures,
+	// which is what turned a 0.1 s pass into 5.7 s. We clean up repeats ourselves.
+	p.temperature_inc = 0.0f;
 
 	auto start = std::chrono::steady_clock::now();
 	if (whisper_full(ctx, p, audio.data(), (int)audio.size()) != 0) {
@@ -166,9 +181,53 @@ Transcript SpeechRecognizer::run(int request_id, const std::vector<float> &pcm, 
 			out.text += " ";
 		}
 		out.text += text;
+		if (w.t0 > spoken_seconds + 0.1) {
+			continue; // "heard" in the silence padding after the clip: made up
+		}
 		out.words.push_back(std::move(w));
 	}
+	remove_repeats(out.words);
+	out.text.clear();
+	for (const Word &w : out.words) {
+		if (!out.text.empty()) {
+			out.text += " ";
+		}
+		out.text += w.text;
+	}
 	return out;
+}
+
+static std::string norm_word(const std::string &s) {
+	std::string o;
+	for (char c : s) {
+		if (std::isalnum((unsigned char)c) || c == '\'') {
+			o += (char)std::tolower((unsigned char)c);
+		}
+	}
+	return o;
+}
+
+void remove_repeats(std::vector<Word> &words) {
+	// whisper sometimes says a sentence twice ("What can you do? What can you do?").
+	// Drop a run of 2 or more words that exactly repeats the run just before it.
+	bool changed = true;
+	while (changed) {
+		changed = false;
+		const int n = (int)words.size();
+		for (int len = n / 2; len >= 2 && !changed; len--) {
+			for (int start = 0; start + 2 * len <= n; start++) {
+				bool same = true;
+				for (int k = 0; k < len && same; k++) {
+					same = norm_word(words[start + k].text) == norm_word(words[start + len + k].text);
+				}
+				if (same) {
+					words.erase(words.begin() + start + len, words.begin() + start + 2 * len);
+					changed = true;
+					break;
+				}
+			}
+		}
+	}
 }
 
 std::vector<float> resample_to_16k(const std::vector<float> &mono, double from_rate) {

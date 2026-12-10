@@ -8,6 +8,7 @@
 #include "claude_session.h"
 #include "mcp_server.h"
 #include "speech.h"
+#include "tts.h"
 #include "world_tools.h"
 
 #include <deque>
@@ -19,6 +20,7 @@
 #include <godot_cpp/classes/xr_controller3d.hpp>
 #include <godot_cpp/classes/audio_effect_capture.hpp>
 #include <godot_cpp/classes/audio_stream_player.hpp>
+#include <godot_cpp/classes/audio_stream_generator_playback.hpp>
 #include <godot_cpp/classes/xr_origin3d.hpp>
 
 namespace godot {
@@ -55,6 +57,12 @@ private:
 	void start_claude();
 	void poll_claude();
 	void set_status(const String &p_text);
+	// Claude's reply text: spoken aloud and shown on the left wrist.
+	void show_reply(const String &p_text);
+	void update_turn_status();
+	void setup_tts(const PackedStringArray &p_args);
+	void update_tts();
+	void update_controller_models();
 	void on_controller_button(const String &p_name, const String &p_hand);
 	void on_controller_button_released(const String &p_name, const String &p_hand);
 
@@ -128,7 +136,24 @@ private:
 	XRCamera3D *camera = nullptr;
 	XRController3D *left_hand = nullptr;
 	XRController3D *right_hand = nullptr;
-	Label3D *status_label = nullptr;
+	Label3D *status_label = nullptr; // right wrist in VR (camera HUD on flatscreen)
+	Label3D *reply_label = nullptr; // left wrist in VR (camera HUD on flatscreen)
+	std::vector<Node3D *> fallback_controller_meshes; // hidden once the runtime gives real models
+	std::vector<Node3D *> render_model_managers;
+
+	// Turn progress, shown while Claude works so a long turn never looks frozen.
+	int turns_pending = 0; // requests sent minus results received
+	double turn_started = 0.0;
+	int turn_tool_calls = 0;
+	String turn_last_tool;
+	String turn_request;
+	double next_status_refresh = 0.0;
+
+	// Spoken replies (tts.h); --mute turns them off.
+	wordspace::PiperVoice voice;
+	AudioStreamPlayer *voice_player = nullptr;
+	Ref<AudioStreamGeneratorPlayback> voice_playback;
+	std::vector<float> voice_buf;
 	Node3D *objects_root = nullptr;
 
 	BehaviorHost behaviors; // live behaviors, error feedback, watchdog, undo (behavior_host.h)

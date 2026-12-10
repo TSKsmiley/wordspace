@@ -68,6 +68,9 @@ private:
 	std::vector<Transcript> results;
 };
 
+// Removes a run of words that exactly repeats the run before it (a whisper glitch).
+void remove_repeats(std::vector<Word> &words);
+
 // Helpers for audio: mono downmix plus linear resample to 16 kHz.
 std::vector<float> resample_to_16k(const std::vector<float> &mono, double from_rate);
 
