@@ -150,6 +150,7 @@ private:
 	struct Snapshot {
 		Node *objects = nullptr;
 		Node *world = nullptr;
+		std::vector<std::pair<int, Node *>> scenery; // sky, sun, floor...: (index under the root, copy)
 		std::map<std::string, std::string> files; // relative path -> source
 		std::string label;
 	};
@@ -178,6 +179,7 @@ private:
 
 	Snapshot capture();
 	void restore(Snapshot &p_s);
+	void copy_scenery_properties(Node *p_saved, Node *p_live);
 	void free_snapshot(Snapshot &p_s);
 	void git(const std::string &p_message);
 	void git_worker();
