@@ -49,6 +49,31 @@ Claude can give objects behaviour by writing GDScript while you watch: "make tha
 
 Tests: `tools/test_behaviors.py --godot /path/to/godot` runs the app headless with a dummy Claude and drives the MCP tools (45 checks: attach, hot reload, compile and runtime errors, watchdog, undo, git). The checker has unit tests: `cmake -B build -DWORDSPACE_TESTS=ON && cmake --build build --target script_check_test && build/script_check_test`.
 
+## Claude sees and builds the whole world (in progress)
+
+The world is not made of blocks: Claude can build with any Godot node and bring in any 3D model. On top of the MVP tools the MCP server offers:
+
+| Tool | What it does |
+| --- | --- |
+| `get_scene_tree` | The whole scene tree with paths, classes and world positions. |
+| `inspect` | Everything about one node: transform, world bounds, every non-default property (sub-resources too), groups, metadata, children. |
+| `query_region` | What is inside a sphere or box, nearest first. |
+| `get_class_info` | What any Godot class offers: properties, types, enums, subclasses. |
+| `create_node` | Create any node class with nested children and resources: meshes, materials, shaders, shapes, lights, particles, custom `ArrayMesh` geometry. |
+| `set_properties` | Change any property of any node, including sub-resources (`"material_override:albedo_color"`). |
+| `delete_node`, `reparent_node` | Remove or regroup nodes. The user's rig can't be deleted. |
+| `import_model` | Load glTF/GLB (with textures and animations) or OBJ (with MTL) from a URL, a file, or text Claude writes. Scaled, placed on the surface and given colliders. Downloads are kept in the world folder's `models/`. |
+| `capture_view` | A screenshot from the user's eyes, a hand, or any camera position, returned to Claude as an image. |
+| `get_events` | Log of what the user said, looked at, pointed at (after a short dwell), pressed and grabbed, plus events behaviors log with `log_event(type, data)`. |
+
+Claude can't set the `script` property through these tools; scripts only go through the behavior tools and their checks. Network and window nodes can't be created.
+
+Test them without a headset or Claude (needs `curl`, `jq`, and a display or `xvfb-run` for screenshots):
+
+```bash
+tools/test_world_tools.sh /path/to/godot   # SKIP_NET=1 skips the model download
+```
+
 ## Milestone 0
 
 - XR rig with both controllers and pointer rays, a floor, a sky and a status panel.

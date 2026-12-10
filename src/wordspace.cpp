@@ -29,6 +29,8 @@
 #include <godot_cpp/classes/world_environment.hpp>
 #include <godot_cpp/classes/xr_interface.hpp>
 #include <godot_cpp/classes/xr_server.hpp>
+
+#include "json_util.h"
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -102,6 +104,7 @@ void Wordspace::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("send_request", "text", "ray_origin", "ray_dir", "hand"), &Wordspace::send_request);
 	ClassDB::bind_method(D_METHOD("on_controller_button", "name", "hand"), &Wordspace::on_controller_button);
 	ClassDB::bind_method(D_METHOD("on_controller_button_released", "name", "hand"), &Wordspace::on_controller_button_released);
+	ClassDB::bind_method(D_METHOD("log_event", "type", "data"), &Wordspace::log_event, DEFVAL(Dictionary()));
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "mcp_port"), "set_mcp_port", "get_mcp_port");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "claude_path"), "set_claude_path", "get_claude_path");
 	ADD_SIGNAL(MethodInfo("claude_event", PropertyInfo(Variant::DICTIONARY, "event")));
@@ -136,6 +139,19 @@ void Wordspace::_ready() {
 	build_rig();
 	build_world();
 	behaviors.setup({ this, objects_root, camera, left_hand, right_hand, [this](const String &t) { set_status(t); } }, "user://worlds/default");
+	{
+		wordspace::WorldTools::Setup ws;
+		ws.root = this;
+		ws.objects = objects_root;
+		ws.head = camera;
+		ws.left_hand = left_hand;
+		ws.right_hand = right_hand;
+		ws.protected_nodes = { origin, camera, left_hand, right_hand, status_label };
+		ws.mcp = &mcp;
+		ws.hands_tracked = xr_active;
+		ws.world_dir = ProjectSettings::get_singleton()->globalize_path("user://worlds/default");
+		world_tools.setup(ws);
+	}
 	start_mcp();
 	start_claude();
 	setup_voice();
@@ -220,6 +236,7 @@ void Wordspace::build_rig() {
 	status_label->set_width(900);
 	status_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 	status_label->set_draw_flag(Label3D::FLAG_DISABLE_DEPTH_TEST, true);
+	status_label->set_layer_mask(wordspace::WorldTools::HUD_LAYER); // left out of capture_view screenshots
 	camera->add_child(status_label);
 	set_status("Starting...");
 }
@@ -271,6 +288,7 @@ void Wordspace::build_world() {
 
 void Wordspace::start_mcp() {
 	mcp.set_tools(tool_definitions());
+	mcp.set_instructions(wordspace::WorldTools::instructions());
 	if (!mcp.start("127.0.0.1", mcp_port)) {
 		set_status(vformat("MCP server could not open port %d", mcp_port));
 		UtilityFunctions::push_error(vformat("[wordspace] MCP server could not bind 127.0.0.1:%d", mcp_port));
@@ -362,6 +380,7 @@ void Wordspace::_process(double p_delta) {
 		return behaviors.run_tool(name, args, [&]() { return handle_tool(name, args); });
 	});
 	behaviors.process(p_delta);
+	world_tools.process(p_delta);
 	record_pose();
 	update_voice(p_delta);
 	poll_claude();
@@ -412,6 +431,7 @@ void Wordspace::set_status(const String &p_text) {
 }
 
 void Wordspace::on_controller_button(const String &p_name, const String &p_hand) {
+	world_tools.on_button(p_name, p_hand, true);
 	// Push to talk: hold B or Y on either controller.
 	if (p_name == "by_button") {
 		talk_begin();
@@ -419,6 +439,7 @@ void Wordspace::on_controller_button(const String &p_name, const String &p_hand)
 }
 
 void Wordspace::on_controller_button_released(const String &p_name, const String &p_hand) {
+	world_tools.on_button(p_name, p_hand, false);
 	if (p_name == "by_button") {
 		talk_end();
 	}
@@ -454,6 +475,10 @@ void Wordspace::send_request(const String &p_text, const Vector3 &p_ray_origin, 
 	send_with_context(p_text, json::array({ entry }));
 }
 
+void Wordspace::log_event(const String &p_type, const Dictionary &p_data) {
+	world_tools.log(to_std(p_type), wordspace::variant_to_json(p_data, 1));
+}
+
 void Wordspace::send_with_context(const String &p_text, const json &p_pointing) {
 	Transform3D head = camera->get_global_transform();
 	json context = {
@@ -466,6 +491,18 @@ void Wordspace::send_with_context(const String &p_text, const json &p_pointing) 
 	}
 	behaviors.begin_turn(p_text);
 	std::string text = to_std(p_text) + "\n\n<context>" + context.dump() + "</context>";
+	{
+		json said = json::array();
+		for (const json &p : p_pointing) {
+			json e = { { "word", p.value("word", std::string()) } };
+			if (p.contains("hit") && p["hit"].is_object()) {
+				e["object"] = p["hit"].value("object_id", std::string());
+				e["point"] = p["hit"].value("point", json());
+			}
+			said.push_back(e);
+		}
+		world_tools.log("speech", { { "text", to_std(p_text) }, { "pointing", said } });
+	}
 	UtilityFunctions::print("[wordspace] -> claude: ", to_godot(text));
 	if (!claude.send_user_text(text)) {
 		set_status("Claude Code is not running");
@@ -503,6 +540,9 @@ json Wordspace::tool_definitions() const {
 	for (const json &t : behaviors.tool_definitions()) {
 		tools.push_back(t);
 	}
+	for (const json &d : wordspace::WorldTools::definitions()) {
+		tools.push_back(d);
+	}
 	return tools;
 }
 
@@ -511,6 +551,11 @@ Node3D *Wordspace::find_object(const String &p_id) const {
 }
 
 json Wordspace::describe_object(Node3D *p_obj) const {
+	if (!p_obj->has_meta("size")) {
+		// Made with create_node or import_model rather than spawn_cube.
+		return { { "id", to_std(String(p_obj->get_name())) }, { "type", to_std(p_obj->get_class()) },
+			{ "position", vec_json(p_obj->get_global_position()) } };
+	}
 	return {
 		{ "id", to_std(String(p_obj->get_name())) },
 		{ "type", "cube" },
@@ -595,6 +640,9 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 			return json{ { "position", vec_json(t.origin) }, { "forward", vec_json(-t.basis.get_column(2)) } };
 		};
 		return { { { "head", pose(camera) }, { "left_hand", pose(left_hand) }, { "right_hand", pose(right_hand) } }, false };
+	}
+	if (wordspace::WorldTools::handles(p_name)) {
+		return world_tools.call(p_name, p_args);
 	}
 	return { "unknown tool: " + p_name, true };
 }

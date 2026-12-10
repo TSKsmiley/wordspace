@@ -1,0 +1,119 @@
+// Scene-awareness and generic world-editing MCP tools, so Claude can see and
+// change everything in the world: the scene tree, any node's properties, what
+// is in a region, any Godot class, screenshots from the user's view, and a log
+// of what the user did. Wordspace owns one and forwards tool calls to it.
+#pragma once
+
+#include "event_log.h"
+#include "mcp_server.h"
+#include "model_import.h"
+
+#include <nlohmann/json.hpp>
+
+#include <godot_cpp/classes/camera3d.hpp>
+#include <godot_cpp/classes/node3d.hpp>
+#include <godot_cpp/classes/sub_viewport.hpp>
+
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace wordspace {
+
+class WorldTools {
+public:
+	// Render layer (1-based bit 20) for HUD things screenshots should leave out.
+	static constexpr uint32_t HUD_LAYER = 1u << 19;
+
+	struct Setup {
+		godot::Node3D *root = nullptr; // the Wordspace node; paths are relative to it
+		godot::Node3D *objects = nullptr; // where Claude's objects live (undo covers this subtree)
+		godot::Node3D *head = nullptr;
+		godot::Node3D *left_hand = nullptr;
+		godot::Node3D *right_hand = nullptr;
+		std::vector<godot::Node *> protected_nodes; // can't be deleted or moved
+		McpServer *mcp = nullptr;
+		bool hands_tracked = false; // false in flatscreen: hands don't move, skip hand events
+		godot::String world_dir; // absolute; relative model paths and downloads live here
+	};
+
+	void setup(const Setup &p_setup) { s = p_setup; }
+
+	static nlohmann::json definitions();
+	static std::string instructions();
+	static bool handles(const std::string &p_name);
+	ToolResult call(const std::string &p_name, const nlohmann::json &p_args);
+
+	// Every frame: finishes screenshots, tracks what the user looks and points at.
+	void process(double p_delta);
+
+	// Event log hooks.
+	void log(const std::string &p_type, nlohmann::json p_data);
+	void on_button(const godot::String &p_button, const godot::String &p_hand, bool p_pressed);
+	double now() const { return uptime; }
+
+	// The id Claude uses for whatever this node belongs to: the name of its top-level
+	// object under Objects, or its path from the root for anything else.
+	godot::String object_id_for(godot::Node *p_node) const;
+
+private:
+	godot::Node *resolve(const std::string &p_path) const;
+	std::string path_of(godot::Node *p_node) const;
+	bool is_protected(godot::Node *p_node) const;
+	bool in_user_rig(godot::Node *p_node) const;
+	nlohmann::json tree_json(godot::Node *p_node, int p_depth, int &r_budget) const;
+	nlohmann::json node_summary(godot::Node *p_node) const;
+	bool world_aabb(godot::Node *p_node, godot::AABB &r_aabb) const;
+	godot::Node *build_node(const nlohmann::json &p_spec, int &r_count, std::string &r_error);
+	godot::Dictionary raycast(const godot::Transform3D &p_from) const;
+	nlohmann::json hit_json(const godot::Dictionary &p_hit) const;
+	void track_target(int p_which, const godot::Transform3D &p_from, double p_delta);
+
+	ToolResult get_scene_tree(const nlohmann::json &a);
+	ToolResult inspect(const nlohmann::json &a);
+	ToolResult query_region(const nlohmann::json &a);
+	ToolResult get_class_info(const nlohmann::json &a);
+	ToolResult create_node(const nlohmann::json &a);
+	ToolResult set_properties(const nlohmann::json &a);
+	ToolResult delete_node(const nlohmann::json &a);
+	ToolResult reparent_node(const nlohmann::json &a);
+	ToolResult capture_view(const nlohmann::json &a);
+	ToolResult get_events(const nlohmann::json &a);
+	ToolResult import_model(const nlohmann::json &a);
+	ToolResult place_model(godot::Node3D *p_model, const nlohmann::json &a, const std::string &p_source);
+	godot::Node3D *load_model_bytes(const godot::PackedByteArray &p_bytes, const std::string &p_format,
+			const godot::String &p_base_dir, std::string &r_error);
+
+	Setup s;
+	EventLog events;
+	double uptime = 0.0;
+	int name_counter = 1;
+
+	struct Capture {
+		uint64_t token;
+		godot::SubViewport *viewport;
+		int frames;
+		nlohmann::json info;
+	};
+	std::vector<Capture> captures;
+	struct PendingImport {
+		uint64_t token;
+		std::unique_ptr<Download> download;
+		nlohmann::json args;
+	};
+	std::vector<PendingImport> imports;
+	void finish_import(PendingImport &p);
+	uint64_t next_token = 1;
+
+	// What the head (0), left hand (1) and right hand (2) are aimed at, logged after a short dwell.
+	struct Target {
+		godot::String candidate;
+		double held = 0.0;
+		godot::String logged;
+		nlohmann::json hit;
+	};
+	Target targets[3];
+	double sample_timer = 0.0;
+};
+
+} // namespace wordspace

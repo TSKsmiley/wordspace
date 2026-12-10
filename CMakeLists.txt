@@ -59,7 +59,10 @@ add_library(wordspace SHARED
     src/voice.cpp
     src/behavior.cpp
     src/behavior_host.cpp
-    src/script_check.cpp)
+    src/script_check.cpp
+    src/json_util.cpp
+    src/world_tools.cpp
+    src/model_import.cpp)
 
 target_link_libraries(wordspace PRIVATE godot-cpp httplib::httplib nlohmann_json::nlohmann_json whisper)
 
