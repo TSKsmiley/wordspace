@@ -127,7 +127,13 @@ Transcript SpeechRecognizer::run(int request_id, const std::vector<float> &pcm, 
 	p.language = "en";
 	p.no_context = true;
 	p.single_segment = false;
-	p.n_threads = std::max(1, std::min(4, (int)std::thread::hardware_concurrency() / 2));
+	p.n_threads = std::max(1, std::min(8, (int)std::thread::hardware_concurrency() / 2));
+	// Bias recognition towards the short spoken commands this app gets, so
+	// "there" is not heard as "air".
+	p.initial_prompt = "Put a cube there. Move this here. Make that one red. Put these over there.";
+	// Only encode as much of the 30 s window as the clip needs (50 frames per second).
+	// This makes short commands several times faster.
+	p.audio_ctx = std::min(1500, (int)(audio.size() / 16000.0 * 50.0) + 128);
 	// One segment per word, with timestamps.
 	p.token_timestamps = true;
 	p.max_len = 1;

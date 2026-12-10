@@ -48,7 +48,10 @@ const char *SYSTEM_PROMPT =
 		"like 'there' or 'this', each with the hit point, surface normal and object id if the ray hit something "
 		"(hit is null if it hit nothing; then use a point about 2 m along the ray). `head` is the user's head pose. "
 		"Units are metres, Y is up. When you place an object on a surface, offset it by half its size along the hit "
-		"normal so it rests on the surface. Reply in one short sentence, because the reply is shown in the headset.";
+		"normal so it rests on the surface. The text comes from speech recognition and can contain mishearings: "
+		"read it as the closest sensible command for this world (for example \"move this air\" after pointing means "
+		"\"move this there\"), and if it still makes no sense, ask in a few words instead of guessing big. "
+		"Reply in one short sentence, because the reply is shown in the headset.";
 
 std::string to_std(const String &s) {
 	CharString cs = s.utf8();
