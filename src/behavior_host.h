@@ -150,6 +150,7 @@ private:
 	struct Snapshot {
 		Node *objects = nullptr;
 		Node *world = nullptr;
+		std::vector<std::pair<int, Node *>> scenery; // sky, sun, floor...: (index under the root, copy)
 		std::map<std::string, std::string> files; // relative path -> source
 		std::string label;
 	};

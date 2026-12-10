@@ -257,6 +257,23 @@ func _tick(delta):
     check(obj(c2["id"]) is None, "second cube is gone")
     check(not os.path.exists(os.path.join(behaviors_dir, "new_in_a.gd")), "file created in turn A is gone")
 
+    # Scenery (sun, floor) and materials edited in place are part of undo too.
+    sun0, _ = tool("inspect", path="Sun", properties=["light_color"])
+    floor0, _ = tool("inspect", path="floor/MeshInstance3D")
+    tool("test_begin_turn", label="sunset and a red floor")
+    r1, e1 = tool("set_properties", path="Sun", properties={"light_color": "#ff8844"})
+    r2, e2 = tool("set_properties", path="floor/MeshInstance3D", properties={"material_override:albedo_color": "red"})
+    tool("test_end_turn")
+    check(not e1 and not e2, "changed the sun colour and the floor material in place", [r1, r2])
+    tool("test_begin_turn", label="undo the scenery")
+    u, err = tool("undo")
+    tool("test_end_turn")
+    sun1, _ = tool("inspect", path="Sun", properties=["light_color"])
+    floor1, _ = tool("inspect", path="floor/MeshInstance3D")
+    check(not err and sun1["properties"]["light_color"] == sun0["properties"]["light_color"], "undo restores the sun colour", [sun0, sun1])
+    check(json.dumps(floor1).count("ff0000") == 0 and json.dumps(floor1) == json.dumps(floor0).replace(floor0.get("path", ""), floor1.get("path", "")),
+          "undo restores a material edited in place", [floor0, floor1])
+
     # git history of the world folder
     time.sleep(1.0)
     gl = subprocess.run(["git", "-C", world, "log", "--oneline"], capture_output=True, text=True).stdout
