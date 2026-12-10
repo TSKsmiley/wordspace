@@ -1,0 +1,471 @@
+// Ground and lighting: one tool (set_environment) for the sky, sun, time of day,
+// ambient light, fog and floor, including photographic skies (HDRIs) and ground
+// textures from the library. The sky and sun nodes are edited in place, never
+// replaced, because the graphics settings code keeps pointers to them.
+#include "world_tools.h"
+
+#include "json_util.h"
+
+#include <godot_cpp/classes/box_shape3d.hpp>
+#include <godot_cpp/classes/collision_shape3d.hpp>
+#include <godot_cpp/classes/dir_access.hpp>
+#include <godot_cpp/classes/directional_light3d.hpp>
+#include <godot_cpp/classes/environment.hpp>
+#include <godot_cpp/classes/image.hpp>
+#include <godot_cpp/classes/image_texture.hpp>
+#include <godot_cpp/classes/mesh_instance3d.hpp>
+#include <godot_cpp/classes/panorama_sky_material.hpp>
+#include <godot_cpp/classes/plane_mesh.hpp>
+#include <godot_cpp/classes/procedural_sky_material.hpp>
+#include <godot_cpp/classes/sky.hpp>
+#include <godot_cpp/classes/standard_material3d.hpp>
+#include <godot_cpp/classes/world_environment.hpp>
+
+#include <algorithm>
+#include <cmath>
+
+using nlohmann::json;
+using namespace godot;
+
+namespace wordspace {
+
+namespace {
+
+ToolResult fail(const std::string &m) {
+	return { m, true };
+}
+
+bool get_color(const json &o, const char *key, Color &r) {
+	if (!o.is_object() || !o.contains(key)) {
+		return false;
+	}
+	Variant v;
+	std::string e;
+	if (!json_to_variant(o[key], Variant::COLOR, "", v, e)) {
+		return false;
+	}
+	r = v;
+	return true;
+}
+
+bool get_num(const json &o, const char *key, double &r) {
+	if (!o.is_object() || !o.contains(key) || !o[key].is_number()) {
+		return false;
+	}
+	r = o[key].get<double>();
+	return true;
+}
+
+Color mix(const Color &a, const Color &b, double t) {
+	return a.lerp(b, (float)std::clamp(t, 0.0, 1.0));
+}
+
+// Properties the graphics tier owns (quality settings per device); saved worlds don't carry them.
+bool graphics_owned(const String &p) {
+	static const char *prefixes[] = { "sdfgi_", "ssao_", "ssil_", "ssr_", "glow_", "volumetric_fog_", "tonemap_", "shadow_", "directional_shadow_" };
+	for (const char *x : prefixes) {
+		if (p.begins_with(x)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void copy_props(Object *p_from, Object *p_to) {
+	TypedArray<Dictionary> plist = p_from->get_property_list();
+	for (int i = 0; i < plist.size(); i++) {
+		Dictionary d = plist[i];
+		int usage = d["usage"];
+		String name = d["name"];
+		if (!(usage & PROPERTY_USAGE_STORAGE) || (usage & (PROPERTY_USAGE_CATEGORY | PROPERTY_USAGE_GROUP | PROPERTY_USAGE_SUBGROUP)) ||
+				name == "script" || name == "environment" || name.begins_with("resource_") || graphics_owned(name)) {
+			continue;
+		}
+		p_to->set(name, p_from->get(name));
+	}
+}
+
+} // namespace
+
+Node *WorldTools::scenery_node(const char *p_class, const char *p_name) const {
+	Node *by_class = nullptr;
+	for (Node *n : scenery_nodes()) {
+		if (p_name && String(n->get_name()) == p_name) {
+			return n;
+		}
+		if (p_class && !by_class && n->is_class(p_class)) {
+			by_class = n;
+		}
+	}
+	return by_class;
+}
+
+void WorldTools::copy_scenery_into(Node *p_saved, Node *p_live) const {
+	if (WorldEnvironment *saved = Object::cast_to<WorldEnvironment>(p_saved)) {
+		WorldEnvironment *live = Object::cast_to<WorldEnvironment>(p_live);
+		Ref<Environment> from = saved->get_environment();
+		Ref<Environment> to = live ? live->get_environment() : Ref<Environment>();
+		if (from.is_valid() && to.is_valid()) {
+			copy_props(from.ptr(), to.ptr());
+		}
+		return;
+	}
+	copy_props(p_saved, p_live);
+}
+
+json WorldTools::describe_environment() const {
+	json out = json::object();
+	if (WorldEnvironment *we = Object::cast_to<WorldEnvironment>(scenery_node("WorldEnvironment", nullptr))) {
+		Ref<Environment> env = we->get_environment();
+		if (env.is_valid()) {
+			json sky = { { "background", (int)env->get_background() == Environment::BG_COLOR ? "color" : "sky" } };
+			Ref<Sky> sk = env->get_sky();
+			if (sk.is_valid() && sk->get_material().is_valid()) {
+				Ref<Material> m = sk->get_material();
+				sky["type"] = to_std(m->get_class());
+				if (ProceduralSkyMaterial *p = Object::cast_to<ProceduralSkyMaterial>(m.ptr())) {
+					sky["top_color"] = variant_to_json(p->get_sky_top_color());
+					sky["horizon_color"] = variant_to_json(p->get_sky_horizon_color());
+				}
+				if (m->has_meta("library_id")) {
+					sky["library_id"] = to_std(String(m->get_meta("library_id")));
+				}
+			}
+			if (env->get_background() == Environment::BG_COLOR) {
+				sky["color"] = variant_to_json(env->get_bg_color());
+			}
+			sky["rotation_degrees"] = std::round(Math::rad_to_deg(env->get_sky_rotation().y));
+			out["sky"] = sky;
+			out["ambient"] = { { "energy", variant_to_json(env->get_ambient_light_energy()) }, { "color", variant_to_json(env->get_ambient_light_color()) } };
+			out["fog"] = { { "enabled", env->is_fog_enabled() }, { "density", variant_to_json(env->get_fog_density()) }, { "color", variant_to_json(env->get_fog_light_color()) } };
+		}
+	}
+	if (DirectionalLight3D *sun = Object::cast_to<DirectionalLight3D>(scenery_node("DirectionalLight3D", "Sun"))) {
+		Vector3 fwd = -sun->get_global_transform().basis.get_column(2);
+		double elevation = Math::rad_to_deg(std::asin(std::clamp(-(double)fwd.y, -1.0, 1.0)));
+		double yaw = Math::rad_to_deg(std::atan2(-(double)fwd.x, -(double)fwd.z));
+		double azimuth = std::fmod(180.0 - yaw + 720.0, 360.0);
+		out["sun"] = { { "elevation", std::round(elevation) }, { "azimuth", std::round(azimuth) }, { "color", variant_to_json(sun->get_color()) },
+			{ "energy", variant_to_json(sun->get_param(Light3D::PARAM_ENERGY)) }, { "enabled", sun->is_visible() }, { "shadows", sun->has_shadow() } };
+	}
+	if (Node3D *floor = Object::cast_to<Node3D>(scenery_node(nullptr, "floor"))) {
+		json f = { { "visible", floor->is_visible() } };
+		for (int i = 0; i < floor->get_child_count(); i++) {
+			if (MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(floor->get_child(i))) {
+				if (PlaneMesh *pm = Object::cast_to<PlaneMesh>(mi->get_mesh().ptr())) {
+					f["size"] = pm->get_size().x;
+				}
+				if (StandardMaterial3D *m = Object::cast_to<StandardMaterial3D>(mi->get_material_override().ptr())) {
+					f["color"] = variant_to_json(m->get_albedo());
+					if (m->has_meta("library_id")) {
+						f["library_id"] = to_std(String(m->get_meta("library_id")));
+					}
+				}
+				break;
+			}
+		}
+		out["floor"] = f;
+	} else {
+		out["floor"] = { { "exists", false } };
+	}
+	return out;
+}
+
+ToolResult WorldTools::set_environment(const json &a) {
+	WorldEnvironment *we = Object::cast_to<WorldEnvironment>(scenery_node("WorldEnvironment", nullptr));
+	Ref<Environment> env = we ? we->get_environment() : Ref<Environment>();
+	DirectionalLight3D *sun = Object::cast_to<DirectionalLight3D>(scenery_node("DirectionalLight3D", "Sun"));
+	Node3D *floor = Object::cast_to<Node3D>(scenery_node(nullptr, "floor"));
+	ProceduralSkyMaterial *psky = nullptr;
+	if (env.is_valid() && env->get_sky().is_valid()) {
+		psky = Object::cast_to<ProceduralSkyMaterial>(env->get_sky()->get_material().ptr());
+	}
+	auto set_sun_angle = [&](double elevation, double azimuth) {
+		if (sun) {
+			sun->set_rotation_degrees(Vector3(-elevation, 180.0 - azimuth, 0));
+		}
+	};
+
+	// Time of day first, so explicit sun/sky values below win over it.
+	double hour;
+	if (get_num(a, "time_of_day", hour)) {
+		hour = std::fmod(std::fmod(hour, 24.0) + 24.0, 24.0);
+		double elevation = 70.0 * std::sin(Math_PI * (hour - 6.0) / 12.0);
+		double azimuth = 90.0 + (hour - 6.0) / 12.0 * 180.0;
+		double day = std::clamp((elevation + 2.0) / 14.0, 0.0, 1.0); // 0 night .. 1 full day
+		double golden = 1.0 - std::clamp(elevation / 20.0, 0.0, 1.0); // warm near the horizon
+		if (sun) {
+			if (elevation > -4.0) {
+				set_sun_angle(std::max(elevation, 2.0), azimuth);
+				sun->set_color(mix(Color(1.0, 0.97, 0.92), Color(1.0, 0.55, 0.3), golden));
+				sun->set_param(Light3D::PARAM_ENERGY, 0.05 + 0.95 * day);
+			} else {
+				// Moonlight from the other side of the sky.
+				set_sun_angle(std::max(-elevation, 20.0), std::fmod(azimuth + 180.0, 360.0));
+				sun->set_color(Color(0.55, 0.65, 1.0));
+				sun->set_param(Light3D::PARAM_ENERGY, 0.08);
+			}
+		}
+		if (psky) {
+			Color top_day(0.22, 0.42, 0.78), hor_day(0.66, 0.74, 0.86);
+			Color top_gold(0.35, 0.42, 0.68), hor_gold(0.95, 0.6, 0.38);
+			Color top_night(0.01, 0.015, 0.045), hor_night(0.04, 0.05, 0.1);
+			Color top = mix(top_day, top_gold, golden), hor = mix(hor_day, hor_gold, golden);
+			top = mix(top_night, top, day);
+			hor = mix(hor_night, hor, day);
+			psky->set_sky_top_color(top);
+			psky->set_sky_horizon_color(hor);
+			psky->set_ground_horizon_color(hor);
+			psky->set_ground_bottom_color(mix(Color(0.02, 0.02, 0.025), Color(0.18, 0.17, 0.16), day));
+		} else if (env.is_valid() && env->get_sky().is_valid()) {
+			if (PanoramaSkyMaterial *pan = Object::cast_to<PanoramaSkyMaterial>(env->get_sky()->get_material().ptr())) {
+				pan->set_energy_multiplier(0.05 + 0.95 * day);
+			}
+		}
+		if (env.is_valid()) {
+			env->set_ambient_light_energy(0.15 + 0.85 * day);
+		}
+	}
+
+	if (a.contains("sun") && a["sun"].is_object()) {
+		const json &o = a["sun"];
+		if (!sun) {
+			return fail("there is no sun in this world");
+		}
+		Vector3 rot = sun->get_rotation_degrees();
+		double elevation = -rot.x, azimuth = 180.0 - rot.y;
+		get_num(o, "elevation", elevation);
+		get_num(o, "azimuth", azimuth);
+		set_sun_angle(elevation, azimuth);
+		Color c;
+		if (get_color(o, "color", c)) sun->set_color(c);
+		double energy;
+		if (get_num(o, "energy", energy)) sun->set_param(Light3D::PARAM_ENERGY, std::clamp(energy, 0.0, 16.0));
+		if (o.contains("shadows") && o["shadows"].is_boolean()) sun->set_shadow(o["shadows"].get<bool>());
+		if (o.contains("enabled") && o["enabled"].is_boolean()) sun->set_visible(o["enabled"].get<bool>());
+	}
+
+	if (a.contains("ambient") && a["ambient"].is_object() && env.is_valid()) {
+		const json &o = a["ambient"];
+		Color c;
+		if (get_color(o, "color", c)) {
+			env->set_ambient_light_color(c);
+			env->set_ambient_light_sky_contribution(0.5);
+		}
+		double energy;
+		if (get_num(o, "energy", energy)) env->set_ambient_light_energy(std::clamp(energy, 0.0, 16.0));
+	}
+
+	if (a.contains("fog") && a["fog"].is_object() && env.is_valid()) {
+		const json &o = a["fog"];
+		double density;
+		bool on = o.value("enabled", json(true)).is_boolean() ? o.value("enabled", true) : true;
+		env->set_fog_enabled(on);
+		if (get_num(o, "density", density)) env->set_fog_density(std::clamp(density, 0.0, 1.0));
+		Color c;
+		if (get_color(o, "color", c)) env->set_fog_light_color(c);
+	}
+
+	std::string library_purpose;
+	json library_args;
+	if (a.contains("sky") && a["sky"].is_object()) {
+		const json &o = a["sky"];
+		if (!env.is_valid()) {
+			return fail("there is no sky in this world");
+		}
+		double rot;
+		if (get_num(o, "rotation_degrees", rot)) env->set_sky_rotation(Vector3(0, Math::deg_to_rad(rot), 0));
+		Color c;
+		if (get_color(o, "color", c)) {
+			env->set_background(Environment::BG_COLOR);
+			env->set_bg_color(c);
+		}
+		bool gradient = o.contains("top_color") || o.contains("horizon_color") || o.contains("ground_color");
+		if (gradient) {
+			if (!psky) {
+				// Back from a photographic sky to a gradient one.
+				Ref<ProceduralSkyMaterial> m;
+				m.instantiate();
+				Ref<Sky> sk = env->get_sky();
+				if (sk.is_null()) {
+					sk.instantiate();
+					env->set_sky(sk);
+				}
+				sk->set_material(m);
+				psky = m.ptr();
+			}
+			env->set_background(Environment::BG_SKY);
+			if (get_color(o, "top_color", c)) psky->set_sky_top_color(c);
+			if (get_color(o, "horizon_color", c)) {
+				psky->set_sky_horizon_color(c);
+				psky->set_ground_horizon_color(c);
+			}
+			if (get_color(o, "ground_color", c)) psky->set_ground_bottom_color(c);
+		}
+		double energy;
+		if (get_num(o, "energy", energy) && env->get_sky().is_valid() && env->get_sky()->get_material().is_valid()) {
+			env->get_sky()->get_material()->set("energy_multiplier", std::clamp(energy, 0.0, 16.0));
+		}
+		if (o.contains("library_id")) {
+			library_purpose = "sky";
+			library_args = o;
+		}
+	}
+
+	if (a.contains("floor") && a["floor"].is_object()) {
+		const json &o = a["floor"];
+		if (!floor) {
+			return fail("there is no floor in this world (it was deleted); create one with create_node");
+		}
+		MeshInstance3D *mi = nullptr;
+		CollisionShape3D *cs = nullptr;
+		for (int i = 0; i < floor->get_child_count(); i++) {
+			if (!mi) mi = Object::cast_to<MeshInstance3D>(floor->get_child(i));
+			if (!cs) cs = Object::cast_to<CollisionShape3D>(floor->get_child(i));
+		}
+		if (o.contains("visible") && o["visible"].is_boolean()) floor->set_visible(o["visible"].get<bool>());
+		double size;
+		if (get_num(o, "size", size) && mi) {
+			size = std::clamp(size, 1.0, 2000.0);
+			Ref<PlaneMesh> pm = mi->get_mesh();
+			if (pm.is_valid()) pm->set_size(Vector2(size, size));
+			if (cs) {
+				Ref<BoxShape3D> bs = cs->get_shape();
+				if (bs.is_valid()) bs->set_size(Vector3(size, 0.1, size));
+			}
+		}
+		if (mi && o.contains("material")) {
+			Variant m;
+			std::string e;
+			if (!json_to_resource(o["material"], "Material", m, e)) {
+				return fail("floor.material: " + e);
+			}
+			mi->set_material_override(m);
+		}
+		if (mi) {
+			Ref<StandardMaterial3D> m = mi->get_material_override();
+			Color c;
+			double rough;
+			if (m.is_valid() && get_color(o, "color", c)) m->set_albedo(c);
+			if (m.is_valid() && get_num(o, "roughness", rough)) m->set_roughness(std::clamp(rough, 0.0, 1.0));
+			double tile;
+			if (m.is_valid() && get_num(o, "tile_metres", tile) && m->get_texture(BaseMaterial3D::TEXTURE_ALBEDO).is_valid()) {
+				Ref<PlaneMesh> pm = mi->get_mesh();
+				double s = pm.is_valid() ? pm->get_size().x : 20.0;
+				m->set_uv1_scale(Vector3(s / std::max(tile, 0.05), s / std::max(tile, 0.05), 1));
+			}
+		}
+		if (o.contains("library_id")) {
+			if (!library_purpose.empty()) {
+				return fail("one library download per call: set the sky first, then the floor");
+			}
+			library_purpose = "ground";
+			library_args = o;
+		}
+	}
+
+	if (!library_purpose.empty()) {
+		return fetch_library(library_args, library_purpose);
+	}
+	log("environment_changed", json::object());
+	return { describe_environment(), false };
+}
+
+ToolResult WorldTools::apply_sky_hdri(const String &p_file, const json &a) {
+	WorldEnvironment *we = Object::cast_to<WorldEnvironment>(scenery_node("WorldEnvironment", nullptr));
+	Ref<Environment> env = we ? we->get_environment() : Ref<Environment>();
+	if (env.is_null()) {
+		return fail("there is no sky in this world");
+	}
+	Ref<Image> img = Image::load_from_file(p_file);
+	if (img.is_null() || img->is_empty()) {
+		return fail("could not read the sky image " + to_std(p_file.get_file()));
+	}
+	Ref<PanoramaSkyMaterial> m;
+	m.instantiate();
+	m->set_panorama(ImageTexture::create_from_image(img));
+	m->set_meta("library_id", to_godot(a.value("library_id", std::string())));
+	double energy;
+	if (get_num(a, "energy", energy)) {
+		m->set_energy_multiplier(std::clamp(energy, 0.0, 16.0));
+	}
+	Ref<Sky> sk = env->get_sky();
+	if (sk.is_null()) {
+		sk.instantiate();
+		env->set_sky(sk);
+	}
+	sk->set_material(m);
+	env->set_background(Environment::BG_SKY);
+	env->set_ambient_source(Environment::AMBIENT_SOURCE_SKY);
+	env->set_reflection_source(Environment::REFLECTION_SOURCE_SKY);
+	log("environment_changed", { { "sky", a.value("library_id", std::string()) } });
+	json out = describe_environment();
+	out["hint"] = "A photographic sky lights the scene too. Turn it with sky.rotation_degrees, and point the sun (sun.azimuth/elevation) where the sky's sun is.";
+	return { out, false };
+}
+
+ToolResult WorldTools::apply_ground_textures(const String &p_dir, const json &a) {
+	Node3D *floor = Object::cast_to<Node3D>(scenery_node(nullptr, "floor"));
+	MeshInstance3D *mi = nullptr;
+	for (int i = 0; floor && i < floor->get_child_count() && !mi; i++) {
+		mi = Object::cast_to<MeshInstance3D>(floor->get_child(i));
+	}
+	if (!mi) {
+		return fail("there is no floor in this world");
+	}
+	// Texture maps by Poly Haven's file naming: *_diff_*, *_nor_gl_*, *_rough_*, *_ao_*.
+	String diff, nor, rough, ao;
+	std::vector<String> stack = { p_dir };
+	while (!stack.empty()) {
+		String d = stack.back();
+		stack.pop_back();
+		for (const String &sub : DirAccess::get_directories_at(d)) {
+			stack.push_back(d.path_join(sub));
+		}
+		for (const String &f : DirAccess::get_files_at(d)) {
+			String lf = f.to_lower();
+			String full = d.path_join(f);
+			if (lf.contains("_diff") || lf.contains("_col") || lf.contains("albedo")) diff = full;
+			else if (lf.contains("_nor_gl")) nor = full;
+			else if (lf.contains("_rough")) rough = full;
+			else if (lf.contains("_ao")) ao = full;
+		}
+	}
+	if (diff.is_empty()) {
+		return fail("the ground texture has no colour map");
+	}
+	auto tex = [](const String &path) -> Ref<ImageTexture> {
+		Ref<Image> img = Image::load_from_file(path);
+		if (img.is_null() || img->is_empty()) {
+			return Ref<ImageTexture>();
+		}
+		img->generate_mipmaps();
+		return ImageTexture::create_from_image(img);
+	};
+	Ref<StandardMaterial3D> m;
+	m.instantiate();
+	m->set_texture(BaseMaterial3D::TEXTURE_ALBEDO, tex(diff));
+	if (!nor.is_empty()) {
+		m->set_feature(BaseMaterial3D::FEATURE_NORMAL_MAPPING, true);
+		m->set_texture(BaseMaterial3D::TEXTURE_NORMAL, tex(nor));
+	}
+	if (!rough.is_empty()) {
+		m->set_roughness(1.0);
+		m->set_texture(BaseMaterial3D::TEXTURE_ROUGHNESS, tex(rough));
+	}
+	if (!ao.is_empty()) {
+		m->set_feature(BaseMaterial3D::FEATURE_AMBIENT_OCCLUSION, true);
+		m->set_texture(BaseMaterial3D::TEXTURE_AMBIENT_OCCLUSION, tex(ao));
+	}
+	Ref<PlaneMesh> pm = mi->get_mesh();
+	double size = pm.is_valid() ? pm->get_size().x : 20.0;
+	double tile = std::max(a.value("tile_metres", 2.0), 0.05);
+	m->set_uv1_scale(Vector3(size / tile, size / tile, 1));
+	m->set_texture_filter(BaseMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC);
+	m->set_meta("library_id", to_godot(a.value("library_id", std::string())));
+	mi->set_material_override(m);
+	log("environment_changed", { { "floor", a.value("library_id", std::string()) } });
+	return { describe_environment(), false };
+}
+
+} // namespace wordspace

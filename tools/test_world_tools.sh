@@ -38,7 +38,7 @@ if [ "${SKIP_NET:-0}" != 1 ] && command -v python3 >/dev/null; then
 		curl -sf -o "$M/dl/BoxTextured0.bin" "$K/BoxTextured0.bin" &&
 		curl -sf -o "$M/dl/textures/CesiumLogoFlat.png" "$K/CesiumLogoFlat.png"; then
 		U="http://127.0.0.1:$MOCK_PORT/dl"
-		cat >"$M/assets" <<JSON
+		cat >"$M/assets_models" <<JSON
 {"test_crate": {"name": "Wooden Crate", "categories": ["props", "containers"], "tags": ["box", "crate", "wood", "storage"], "download_count": 500},
  "armchair_01": {"name": "Armchair 01", "categories": ["furniture", "seating"], "tags": ["chair", "sofa"], "download_count": 900}}
 JSON
@@ -48,7 +48,33 @@ JSON
               "textures/CesiumLogoFlat.png": {"url": "$U/textures/CesiumLogoFlat.png", "size": 1, "md5": "x"},
               "../escape.png": {"url": "$U/textures/CesiumLogoFlat.png", "size": 1, "md5": "x"}}}}}}
 JSON
-		(cd "$M" && setsid python3 -m http.server "$MOCK_PORT" --bind 127.0.0.1 --protocol HTTP/1.1 >"$OUT/mock.log" 2>&1) &
+		# A sky (tiny flat Radiance .hdr) and a ground texture (maps named like Poly Haven's).
+		python3 -c 'import sys; w,h=4,2; sys.stdout.buffer.write(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y %d +X %d\n" % (h, w) + bytes([200,160,120,128]) * (w*h))' >"$M/dl/test_sunset_2k.hdr"
+		cp "$M/dl/textures/CesiumLogoFlat.png" "$M/dl/textures/grass_diff_1k.png"
+		cp "$M/dl/textures/CesiumLogoFlat.png" "$M/dl/textures/grass_nor_gl_1k.png"
+		echo '{"test_sunset": {"name": "Sunset Beach", "categories": ["outdoor", "sunrise-sunset"], "tags": ["sunset", "beach", "sea"]}}' >"$M/assets_hdris"
+		echo '{"test_grass": {"name": "Grass Meadow", "categories": ["terrain", "natural"], "tags": ["grass", "lawn", "green"]}}' >"$M/assets_textures"
+		cat >"$M/files/test_sunset" <<JSON
+{"hdri": {"1k": {"hdr": {"url": "$U/missing.hdr"}}, "2k": {"hdr": {"url": "$U/test_sunset_2k.hdr", "size": 1, "md5": "x"}}}}
+JSON
+		cat >"$M/files/test_grass" <<JSON
+{"gltf": {"1k": {"gltf": {"url": "$U/grass.gltf", "include": {
+  "textures/grass_diff_1k.png": {"url": "$U/textures/grass_diff_1k.png"},
+  "textures/grass_nor_gl_1k.png": {"url": "$U/textures/grass_nor_gl_1k.png"},
+  "grass.bin": {"url": "$U/missing.bin"}}}}}}
+JSON
+		cat >"$OUT/mock_server.py" <<'PY'
+import http.server, os, sys
+class H(http.server.SimpleHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def translate_path(self, path):
+        if path.startswith("/assets?type="):  # one catalog per asset type
+            path = "/assets_" + path.split("=", 1)[1]
+        return super().translate_path(path)
+http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), H).serve_forever()
+PY
+		pkill -f "mock_server.py $MOCK_PORT" 2>/dev/null
+		(cd "$M" && setsid python3 "$OUT/mock_server.py" "$MOCK_PORT" >"$OUT/mock.log" 2>&1) &
 		MOCK=$!
 		export WORDSPACE_LIBRARY_API="http://127.0.0.1:$MOCK_PORT"
 		rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/godot/app_userdata/Wordspace/worlds/default/models/library/test_crate"
@@ -173,20 +199,38 @@ else
 fi
 check "delete" delete_node '{"path":"wedge"}' '.isError == false'
 
+# --- ground and lighting ---------------------------------------------------
+check "evening: warm low sun" set_environment '{"time_of_day":17.5}' \
+	'.isError == false and .value.sun.elevation < 15 and (.value.sun.color | test("^#ff"))'
+check "night: dark sky" set_environment '{"time_of_day":23}' '.isError == false and .value.ambient.energy < 0.3'
+check "noon with fog, sun and floor tweaks" set_environment '{"time_of_day":12,"fog":{"density":0.02,"color":"#c0d0e0"},"sun":{"azimuth":90,"elevation":40,"color":"#fff0d0"},"floor":{"color":"#406030","size":60}}' \
+	'.isError == false and .value.fog.enabled == true and .value.sun.azimuth == 90 and .value.sun.elevation == 40 and .value.floor.size == 60 and .value.floor.color == "#406030"'
+check "gradient sky colours" set_environment '{"sky":{"top_color":"#102040","horizon_color":"#ff9050"}}' '.value.sky.top_color == "#102040"'
+if [ -n "$MOCK" ]; then
+	check "search skies" search_models '{"query":"sunset","kind":"sky"}' '.value.results[0].library_id == "test_sunset" and (.value.use_with | test("sky"))'
+	check "photographic sky from the library" set_environment '{"sky":{"library_id":"test_sunset","rotation_degrees":45}}' \
+		'.isError == false and .value.sky.type == "PanoramaSkyMaterial" and .value.sky.library_id == "test_sunset" and .value.credit != null'
+	check "search ground textures" search_models '{"query":"grass","kind":"ground"}' '.value.results[0].library_id == "test_grass"'
+	check "grass floor from the library" set_environment '{"floor":{"library_id":"test_grass","tile_metres":3}}' \
+		'.isError == false and .value.floor.library_id == "test_grass"'
+	check "back to a gradient sky" set_environment '{"sky":{"top_color":"#2050a0","horizon_color":"#a0c0e0"}}' '.value.sky.type == "ProceduralSkyMaterial"'
+fi
+
 # --- save and load ----------------------------------------------------------
 mkdir -p "$WORLD/behaviors"
 printf 'extends Behavior\nfunc _tick(delta):\n\ttarget.rotate_y(delta * params.get("speed", 1.0))\n' >"$WORLD/behaviors/spin.gd"
 check "attach a behavior to save" attach_behavior '{"object_id":"lamp","script":"behaviors/spin.gd","params":{"speed":2.5}}' '.isError == false'
-check "sky change is part of the world" set_properties '{"path":"Sun","properties":{"light_color":"#ff8844"}}' '.isError == false'
+check "sun change is part of the world" set_properties '{"path":"Sun","properties":{"light_color":"#ff8844"}}' '.isError == false'
 check "save the world by name" save_world '{"name":"Living Room"}' '.isError == false and .value.behaviors == 1'
 check "save again without a name uses the current one" save_world '{}' '.isError == false and .value.name == "Living Room"'
 check "new world is empty" new_world '{}' '.isError == false'
 check "after new_world: no objects" list_objects '{}' '.value | length == 0'
-check "after new_world: default sun colour" inspect '{"path":"Sun","properties":["light_color"]}' '.value.properties.light_color == "#ffffff"'
+check "after new_world: default sun colour" inspect '{"path":"Sun","properties":["light_color"]}' '.value.properties.light_color == "#ffffff" and .value.global_transform.euler_degrees[0] == -50'
 check "list worlds" list_worlds '{}' '([.value.worlds[].name] | index("Living Room") != null) and ([.value.worlds[].name] | index("before new") != null)'
 check "load by a loose name" load_world '{"name":"living room"}' '.isError == false and .value.behaviors_attached == 1 and .value.loaded == "Living Room"'
 check "loaded objects are back" list_objects '{}' '[.value[].id] | (index("lamp") != null and index("pyramid") == null)'
 check "loaded model kept its mesh" inspect '{"path":"duck"}' '.isError == false and .value.world_bounds != null'
+check "loaded floor" set_environment '{}' '.value.floor.size == 60'
 check "loaded sun colour" inspect '{"path":"Sun","properties":["light_color"]}' '.value.properties.light_color == "#ff8844"'
 check "loaded behavior runs with its params" list_behaviors '{}' '[.value.behaviors[]? // .value[]? | tostring] | join(" ") | test("2.5")'
 check "unknown world fails cleanly" load_world '{"name":"kitchen"}' '.isError == true'

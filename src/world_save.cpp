@@ -17,6 +17,7 @@
 #include <godot_cpp/classes/dir_access.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/packed_scene.hpp>
+#include <godot_cpp/classes/resource.hpp>
 #include <godot_cpp/classes/resource_loader.hpp>
 #include <godot_cpp/classes/resource_saver.hpp>
 #include <godot_cpp/classes/time.hpp>
@@ -199,6 +200,32 @@ void on_quit_signal(int) {
 
 void tidy_names(Node *n); // world_tools.cpp
 
+// A copy that shares no resources with the original, so later in-place edits
+// (floor colour, sky colours) don't reach it.
+static Node *deep_copy(Node *n) {
+	Node *c = n->duplicate();
+	std::vector<Node *> stack = { c };
+	while (!stack.empty()) {
+		Node *x = stack.back();
+		stack.pop_back();
+		TypedArray<Dictionary> plist = x->get_property_list();
+		for (int i = 0; i < plist.size(); i++) {
+			Dictionary d = plist[i];
+			if ((int)d["type"] != Variant::OBJECT || !((int)d["usage"] & PROPERTY_USAGE_STORAGE) || String(d["name"]) == "script") {
+				continue;
+			}
+			Ref<Resource> r = x->get(d["name"]);
+			if (r.is_valid()) {
+				x->set(d["name"], r->duplicate(true));
+			}
+		}
+		for (int i = 0; i < x->get_child_count(); i++) {
+			stack.push_back(x->get_child(i));
+		}
+	}
+	return c;
+}
+
 // ---------------------------------------------------------------- setup
 
 void WorldTools::setup(const Setup &p_setup) {
@@ -215,7 +242,7 @@ void WorldTools::setup(const Setup &p_setup) {
 			if (String(c->get_name()).begins_with("@")) {
 				c->set_name(c->get_class()); // readable path, e.g. "DirectionalLight3D"
 			}
-			blank_scenery.push_back(c->duplicate());
+			blank_scenery.push_back(deep_copy(c));
 		}
 	}
 	std::signal(SIGTERM, on_quit_signal);
@@ -364,8 +391,14 @@ bool WorldTools::read_save(const std::string &p_slug, json &r_info, std::string 
 	if (n_objects < 0) {
 		return false;
 	}
-	if (has_scenery && unpack_nodes(dir.path_join("scenery.scn"), s.root, true, r_error) < 0) {
-		return false;
+	if (has_scenery) {
+		Node *loaded = memnew(Node);
+		if (unpack_nodes(dir.path_join("scenery.scn"), loaded, true, r_error) < 0) {
+			memdelete(loaded);
+			return false;
+		}
+		merge_scenery(loaded);
+		memdelete(loaded);
 	}
 	// Scripts back into the working folder, then behaviors re-attached through the checked path.
 	String saved_scripts = dir.path_join("behaviors");
@@ -410,7 +443,11 @@ void WorldTools::clear_world(bool p_scenery) {
 	free_children(s.objects);
 	free_children(world_behaviors());
 	if (p_scenery) {
+		// The sky and sun stay (other code holds pointers to them); loads copy into them.
 		for (Node *n : scenery_nodes()) {
+			if (n->is_class("WorldEnvironment") || n == scenery_node("DirectionalLight3D", "Sun")) {
+				continue;
+			}
 			s.root->remove_child(n);
 			n->queue_free();
 		}
@@ -448,6 +485,29 @@ std::string WorldTools::find_save(const std::string &p_name, std::string &r_erro
 	}
 	r_error = (close.size() > 1 ? "more than one saved world matches \"" : "no saved world called \"") + p_name + "\". Saved: " + (names.empty() ? "none" : names);
 	return "";
+}
+
+void WorldTools::merge_scenery(Node *p_loaded) {
+	// Saved sky and sun go into the live ones; everything else is moved in as it is.
+	Node *live_env = scenery_node("WorldEnvironment", nullptr);
+	Node *live_sun = scenery_node("DirectionalLight3D", "Sun");
+	bool env_used = false, sun_used = false;
+	while (p_loaded->get_child_count() > 0) {
+		Node *c = p_loaded->get_child(0);
+		p_loaded->remove_child(c);
+		if (live_env && !env_used && c->is_class("WorldEnvironment")) {
+			copy_scenery_into(c, live_env);
+			env_used = true;
+			memdelete(c);
+		} else if (live_sun && !sun_used && c->is_class("DirectionalLight3D") && String(c->get_name()) == String(live_sun->get_name())) {
+			copy_scenery_into(c, live_sun);
+			sun_used = true;
+			memdelete(c);
+		} else {
+			c->set_meta(SCENERY_META, true);
+			s.root->add_child(c, true);
+		}
+	}
 }
 
 // ---------------------------------------------------------------- tools
@@ -500,11 +560,14 @@ ToolResult WorldTools::load_world(const json &a) {
 
 void WorldTools::start_new_world(const std::string &p_name) {
 	clear_world(true);
+	Node *fresh = memnew(Node);
 	for (Node *b : blank_scenery) {
-		Node *c = b->duplicate();
+		Node *c = deep_copy(b);
 		c->set_meta(SCENERY_META, true);
-		s.root->add_child(c, true);
+		fresh->add_child(c, true);
 	}
+	merge_scenery(fresh);
+	memdelete(fresh);
 	current_world = p_name;
 	restore_pending = false;
 	saved_signature = world_signature();

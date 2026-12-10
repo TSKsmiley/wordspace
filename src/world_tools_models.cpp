@@ -105,6 +105,9 @@ json WorldTools::run_search(const json &a) const {
 		const LibraryAsset *asset;
 	};
 	std::vector<Hit> hits;
+	static const std::vector<LibraryAsset> none;
+	auto cit = catalogs.find(a.value("kind", std::string("model")));
+	const std::vector<LibraryAsset> &catalog = cit == catalogs.end() ? none : cit->second;
 	for (const LibraryAsset &m : catalog) {
 		std::string name = lower(m.name), cat = lower(m.category), id = lower(m.id);
 		double score = 0.0;
@@ -144,7 +147,9 @@ json WorldTools::run_search(const json &a) const {
 		}
 		out.push_back({ { "library_id", m.id }, { "name", m.name }, { "category", m.category }, { "tags", tags } });
 	}
-	json res = { { "results", out }, { "library_size", catalog.size() }, { "credit", "Models from Poly Haven (polyhaven.com), CC0." } };
+	json res = { { "results", out }, { "library_size", catalog.size() }, { "credit", "From Poly Haven (polyhaven.com), CC0." } };
+	std::string kind = a.value("kind", std::string("model"));
+	res["use_with"] = kind == "sky" ? "set_environment sky.library_id" : kind == "ground" ? "set_environment floor.library_id" : "import_model library_id";
 	if (out.empty()) {
 		res["hint"] = "Nothing matched. Try a simpler or more general word, or build it with create_node.";
 	}
@@ -155,36 +160,60 @@ ToolResult WorldTools::search_models(const json &a) {
 	if (words(a.value("query", std::string())).empty()) {
 		return fail("give a query, e.g. \"chair\"");
 	}
-	if (catalog_loaded) {
+	std::string kind = a.value("kind", std::string("model"));
+	const char *type = kind == "model" ? "models" : kind == "sky" ? "hdris" : kind == "ground" ? "textures" : nullptr;
+	if (!type) {
+		return fail("kind is model, sky or ground");
+	}
+	if (catalogs.count(kind)) {
 		return { run_search(a), false };
 	}
-	return defer_download(library_api() + "/assets?type=models", PendingImport::CATALOG, a);
+	return defer_download(library_api() + "/assets?type=" + type, PendingImport::CATALOG, a);
 }
 
 ToolResult WorldTools::import_library_model(const json &a) {
-	std::string id = a["library_id"].get<std::string>();
+	return fetch_library(a, "model");
+}
+
+ToolResult WorldTools::fetch_library(const json &a, const std::string &p_purpose) {
+	std::string id = a.value("library_id", std::string());
 	if (id.empty() || to_godot(id).validate_filename() != to_godot(id)) {
 		return fail("library_id looks wrong; use one from search_models");
 	}
-	std::string res = a.value("resolution", std::string("1k"));
-	// Already downloaded at this resolution: load from disk.
-	String marker = library_dir(id).path_join(to_godot(res) + ".main");
+	std::string res = a.value("resolution", std::string(p_purpose == "sky" ? "2k" : "1k"));
+	// Already downloaded at this resolution: use the files on disk.
+	String marker = library_dir(id).path_join(to_godot(res + "." + p_purpose));
 	if (FileAccess::file_exists(marker)) {
 		String main = library_dir(id).path_join(FileAccess::get_file_as_string(marker).strip_edges());
-		if (FileAccess::file_exists(main)) {
-			std::string e;
-			Node3D *m = import_gltf_file(main, e);
-			if (!m) {
-				return fail(e);
-			}
-			ToolResult r = place_model(m, a, "library:" + id);
-			if (!r.is_error) {
-				r.value["credit"] = "Poly Haven, CC0";
-			}
-			return r;
+		if (FileAccess::file_exists(main) || p_purpose == "ground") {
+			return finish_library(a, p_purpose, main);
 		}
 	}
-	return defer_download(library_api() + "/files/" + id, PendingImport::LIBRARY_FILES, a);
+	json args = a;
+	args["purpose"] = p_purpose;
+	args["resolution"] = res;
+	return defer_download(library_api() + "/files/" + id, PendingImport::LIBRARY_FILES, args);
+}
+
+ToolResult WorldTools::finish_library(const json &a, const std::string &p_purpose, const String &p_main) {
+	std::string id = a.value("library_id", std::string());
+	ToolResult r;
+	if (p_purpose == "sky") {
+		r = apply_sky_hdri(p_main, a);
+	} else if (p_purpose == "ground") {
+		r = apply_ground_textures(library_dir(id), a);
+	} else {
+		std::string e;
+		Node3D *m = import_gltf_file(p_main, e);
+		if (!m) {
+			return fail(e);
+		}
+		r = place_model(m, a, "library:" + id);
+	}
+	if (!r.is_error && r.value.is_object()) {
+		r.value["credit"] = "Poly Haven, CC0";
+	}
+	return r;
 }
 
 bool WorldTools::step_job(PendingImport &p) {
@@ -209,6 +238,7 @@ bool WorldTools::step_job(PendingImport &p) {
 			if (!body.is_object()) {
 				return answer(fail("the model library sent something unexpected"));
 			}
+			std::vector<LibraryAsset> &catalog = catalogs[p.args.value("kind", std::string("model"))];
 			catalog.clear();
 			for (auto it = body.begin(); it != body.end(); ++it) {
 				const json &v = it.value();
@@ -240,47 +270,64 @@ bool WorldTools::step_job(PendingImport &p) {
 				}
 				catalog.push_back(std::move(m));
 			}
-			catalog_loaded = true;
 			return answer({ run_search(p.args), false });
 		}
 
 		case PendingImport::LIBRARY_FILES: {
 			std::string id = p.args["library_id"].get<std::string>();
+			std::string purpose = p.args.value("purpose", std::string("model"));
 			json body = json::parse(to_std(p.download->body().get_string_from_utf8()), nullptr, false);
-			if (!body.is_object() || !body.contains("gltf") || !body["gltf"].is_object() || body["gltf"].empty()) {
-				return answer(fail("no glTF version of \"" + id + "\" in the library; try another result"));
+			// Models and ground textures come as glTF (a ground texture's glTF is a plane whose
+			// includes are the texture maps); skies as an .hdr panorama.
+			const char *group = purpose == "sky" ? "hdri" : "gltf";
+			const char *format = purpose == "sky" ? "hdr" : "gltf";
+			if (!body.is_object() || !body.contains(group) || !body[group].is_object() || body[group].empty()) {
+				return answer(fail("\"" + id + "\" has no " + (purpose == "sky" ? std::string("HDRI sky") : std::string("glTF files")) +
+						" in the library; use an id from search_models with kind " + purpose));
 			}
-			const json &by_res = body["gltf"];
+			const json &by_res = body[group];
 			std::string res = p.args.value("resolution", std::string("1k"));
 			if (!by_res.contains(res)) {
-				// Smallest available, e.g. "1k" before "2k".
+				// Closest available, preferring the smaller one.
 				std::string best;
+				int want = std::atoi(res.c_str());
 				for (auto it = by_res.begin(); it != by_res.end(); ++it) {
-					if (best.empty() || std::atoi(it.key().c_str()) < std::atoi(best.c_str())) {
+					int k = std::atoi(it.key().c_str());
+					if (best.empty() || std::abs(k - want) < std::abs(std::atoi(best.c_str()) - want) ||
+							(std::abs(k - want) == std::abs(std::atoi(best.c_str()) - want) && k < std::atoi(best.c_str()))) {
 						best = it.key();
 					}
 				}
 				res = best;
 			}
-			const json g = by_res[res].is_object() ? by_res[res].value("gltf", json()) : json();
+			const json g = by_res[res].is_object() ? by_res[res].value(format, json()) : json();
 			if (!g.is_object() || !g.value("url", json()).is_string()) {
-				return answer(fail("the library entry for \"" + id + "\" has no glTF file"));
+				return answer(fail("the library entry for \"" + id + "\" has no " + format + " file"));
 			}
 			String dir = library_dir(id);
 			String main_url = to_godot(g["url"].get<std::string>());
 			String main_name = main_url.get_file().split("?")[0].validate_filename();
 			p.queue.clear();
-			p.queue.push_back({ g["url"].get<std::string>(), dir.path_join(main_name) });
+			if (purpose != "ground") {
+				p.queue.push_back({ g["url"].get<std::string>(), dir.path_join(main_name) });
+			}
 			if (g.contains("include") && g["include"].is_object()) {
 				for (auto it = g["include"].begin(); it != g["include"].end(); ++it) {
 					String rel = to_godot(it.key());
 					if (!safe_relative(rel) || !it.value().value("url", json()).is_string()) {
 						continue;
 					}
+					String ext = rel.get_extension().to_lower();
+					if (purpose == "ground" && ext != "jpg" && ext != "jpeg" && ext != "png" && ext != "webp") {
+						continue; // only the texture maps
+					}
 					p.queue.push_back({ it.value()["url"].get<std::string>(), dir.path_join(rel) });
 				}
 			}
-			p.main_file = dir.path_join(main_name);
+			if (p.queue.empty()) {
+				return answer(fail("nothing to download for \"" + id + "\""));
+			}
+			p.main_file = purpose == "ground" ? dir : dir.path_join(main_name);
 			p.args["resolution"] = res;
 			p.kind = PendingImport::LIBRARY_FETCH;
 			std::string e;
@@ -308,22 +355,14 @@ bool WorldTools::step_job(PendingImport &p) {
 				return true;
 			}
 			std::string id = p.args["library_id"].get<std::string>();
-			String marker = library_dir(id).path_join(to_godot(p.args["resolution"].get<std::string>()) + ".main");
+			std::string purpose = p.args.value("purpose", std::string("model"));
+			String marker = library_dir(id).path_join(to_godot(p.args["resolution"].get<std::string>() + "." + purpose));
 			Ref<FileAccess> mf = FileAccess::open(marker, FileAccess::WRITE);
 			if (mf.is_valid()) {
-				mf->store_string(p.main_file.get_file());
+				mf->store_string(purpose == "ground" ? String(".") : p.main_file.get_file());
 				mf->close();
 			}
-			std::string e;
-			Node3D *m = import_gltf_file(p.main_file, e);
-			if (!m) {
-				return answer(fail(e));
-			}
-			ToolResult r = place_model(m, p.args, "library:" + id);
-			if (!r.is_error) {
-				r.value["credit"] = "Poly Haven, CC0";
-			}
-			return answer(r);
+			return answer(finish_library(p.args, purpose, p.main_file));
 		}
 	}
 	return false;

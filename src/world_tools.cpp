@@ -165,10 +165,20 @@ json WorldTools::definitions() {
 														{ "align", { { "type", "string" }, { "enum", json::array({ "bottom", "center", "origin" }) }, { "description", "Which point of the model sits at position: bottom centre (default, rests on a surface), centre, or the file's own origin." } } },
 														{ "collision", { { "type", "string" }, { "enum", json::array({ "convex", "trimesh", "none" }) }, { "description", "Colliders per mesh. Default convex." } } } }) } },
 			{ { "name", "search_models" },
-					{ "description", "Search a library of ready-made, textured 3D models of real things (furniture, plants, rocks, props, food, tools, decor; Poly Haven, CC0, real-world scale). Returns ids for import_model's library_id." },
-					{ "inputSchema", obj_schema({ { "query", str_prop("What you want, e.g. \"armchair\", \"potted plant\", \"wooden table\".") },
+					{ "description", "Search Poly Haven's CC0 library: kind \"model\" (default) for ready-made, textured, real-size 3D models of real things (furniture, plants, rocks, props, food, tools, decor) for import_model; \"sky\" for photographic 360° skies (HDRIs: sunset, forest, studio, night city...) for set_environment sky.library_id; \"ground\" for ground and floor textures (grass, sand, wood floor, tiles, rock...) for set_environment floor.library_id." },
+					{ "inputSchema", obj_schema({ { "query", str_prop("What you want, e.g. \"armchair\", \"sunset beach\", \"grass\".") },
+														{ "kind", { { "type", "string" }, { "enum", json::array({ "model", "sky", "ground" }) }, { "description", "Default model." } } },
 														{ "limit", num_prop("Most results. Default 10.") } },
 										  json::array({ "query" })) } },
+			{ { "name", "set_environment" },
+					{ "description", "Change the ground and lighting in one call; every part is optional and the rest stays. time_of_day sets the sun angle and colour, sky colours and ambient light together (6 sunrise, 12 noon, 18 sunset, 22 night). Returns the resulting sky, sun, fog and floor. For anything not covered here, set_properties works on WorldEnvironment (its environment), Sun and floor directly. Saved with the world." },
+					{ "inputSchema", obj_schema({
+											 { "time_of_day", num_prop("Hours, 0-24.") },
+											 { "sun", { { "type", "object" }, { "description", "elevation (degrees above the horizon), azimuth (compass degrees the light comes from: 0 = ahead of the user at start (-Z), 90 = their right (+X)), color, energy (1 = bright day), shadows (bool), enabled (bool)." } } },
+											 { "sky", { { "type", "object" }, { "description", "top_color, horizon_color, ground_color (gradient sky); or color (plain background); or library_id (a photographic sky from search_models kind sky, optional resolution \"2k\"/\"4k\"); rotation_degrees turns it; energy brightens it." } } },
+											 { "ambient", { { "type", "object" }, { "description", "color, energy: fill light in the shadows." } } },
+											 { "fog", { { "type", "object" }, { "description", "enabled, density (0.001 light haze .. 0.1 thick), color." } } },
+											 { "floor", { { "type", "object" }, { "description", "color, roughness, size (metres, square), visible (bool), tile_metres (texture repeat, default 2), library_id (a ground texture from search_models kind ground), or material (a resource spec like create_node's)." } } } }) } },
 			{ { "name", "save_world" },
 					{ "description", "Save the whole world (objects, models, materials, sky/sun/floor, behaviors with their scripts and params) under a name, e.g. when the user says \"save this as living room\". Without a name it saves over the current world's name. The world is also saved automatically on exit and restored on the next launch." },
 					{ "inputSchema", obj_schema({ { "name", str_prop("e.g. \"living room\".") } }) } },
@@ -202,6 +212,8 @@ std::string WorldTools::instructions() {
 		   "it looks far better than anything built from primitives, and library models are already real size, so leave out "
 		   "fit_size unless the user asks for a size. Build with create_node for abstract or simple shapes, for things no model "
 		   "fits, and for parts you will animate. Create things under Objects so undo covers them. "
+		   "Ground and lighting are yours too: set_environment changes sky (colours or a photographic sky), sun, time of day, "
+		   "fog and the floor (colour or a ground texture like grass); search_models kind sky/ground finds them. "
 		   "Saving: \"save this/the world as X\" means save_world; \"load X\" load_world; \"new world\" new_world. "
 		   "\"Save that\" (or \"save this\") while pointing at an object means keep that one object as a reusable item: "
 		   "use the pointed object_id with save_prefab when that tool exists, naming it from what it is (\"tv\") unless the "
@@ -212,7 +224,7 @@ std::string WorldTools::instructions() {
 bool WorldTools::handles(const std::string &n) {
 	static const char *names[] = { "get_scene_tree", "inspect", "query_region", "get_class_info", "create_node",
 		"set_properties", "delete_node", "reparent_node", "capture_view", "get_events", "import_model", "search_models",
-		"save_world", "load_world", "new_world", "list_worlds" };
+		"save_world", "load_world", "new_world", "list_worlds", "set_environment" };
 	for (const char *x : names) {
 		if (n == x) {
 			return true;
@@ -260,6 +272,7 @@ ToolResult WorldTools::call(const std::string &n, const json &a) {
 	if (n == "load_world") return load_world(a);
 	if (n == "new_world") return new_world(a);
 	if (n == "list_worlds") return list_worlds(a);
+	if (n == "set_environment") return set_environment(a);
 	return err("unknown tool: " + n);
 }
 

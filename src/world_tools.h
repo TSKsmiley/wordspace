@@ -15,6 +15,7 @@
 #include <godot_cpp/classes/sub_viewport.hpp>
 
 #include <functional>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -133,10 +134,22 @@ private:
 		std::vector<std::string> tags;
 		int64_t downloads = 0;
 	};
-	std::vector<LibraryAsset> catalog;
-	bool catalog_loaded = false;
+	std::map<std::string, std::vector<LibraryAsset>> catalogs; // by kind: model, sky, ground
 	ToolResult search_models(const nlohmann::json &a);
 	nlohmann::json run_search(const nlohmann::json &a) const;
+	// Starts fetching a library asset's files for p_purpose (model, sky, ground), or answers
+	// at once when they are already on disk.
+	ToolResult fetch_library(const nlohmann::json &a, const std::string &p_purpose);
+	ToolResult finish_library(const nlohmann::json &a, const std::string &p_purpose, const godot::String &p_main);
+
+	// Ground and lighting (world_environment.cpp)
+	ToolResult set_environment(const nlohmann::json &a);
+	nlohmann::json describe_environment() const;
+	ToolResult apply_sky_hdri(const godot::String &p_file, const nlohmann::json &a);
+	ToolResult apply_ground_textures(const godot::String &p_dir, const nlohmann::json &a);
+	godot::Node *scenery_node(const char *p_class, const char *p_name) const;
+	// Copies a saved sky or sun onto the live one (other code holds pointers to those).
+	void copy_scenery_into(godot::Node *p_saved, godot::Node *p_live) const;
 	ToolResult import_library_model(const nlohmann::json &a);
 	godot::String library_dir(const std::string &p_id) const;
 	// World save/load (world_save.cpp)
@@ -147,6 +160,7 @@ private:
 	bool write_save(const std::string &p_slug, const std::string &p_display, nlohmann::json &r_info, std::string &r_error);
 	bool read_save(const std::string &p_slug, nlohmann::json &r_info, std::string &r_error);
 	void clear_world(bool p_scenery);
+	void merge_scenery(godot::Node *p_loaded);
 	std::vector<godot::Node *> scenery_nodes() const;
 	godot::Node *world_behaviors() const;
 	nlohmann::json collect_behaviors() const;
