@@ -57,6 +57,7 @@ add_library(wordspace SHARED
     src/claude_session.cpp
     src/speech.cpp
     src/tts.cpp
+    src/graphics.cpp
     src/voice.cpp
     src/behavior.cpp
     src/behavior_host.cpp

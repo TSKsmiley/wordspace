@@ -135,6 +135,8 @@ void Wordspace::_ready() {
 			claude_path = a.substr(9); // e.g. a different Claude Code install
 		} else if (a.begins_with("--port=")) {
 			mcp_port = a.substr(7).to_int(); // MCP server port, default 7878
+		} else if (a.begins_with("--graphics=")) {
+			graphics_arg = a.substr(11);
 		} else if (a.begins_with("--say=")) {
 			pending_say = a.substr(6); // test request, pointed from the camera
 		}
@@ -377,8 +379,14 @@ void Wordspace::build_world() {
 	add_child(we);
 
 	DirectionalLight3D *sun = memnew(DirectionalLight3D);
+	sun->set_name("Sun");
 	sun->set_rotation_degrees(Vector3(-50, 30, 0));
 	add_child(sun);
+	sky_mat->set_sky_top_color(Color(0.22, 0.42, 0.78));
+	sky_mat->set_sky_horizon_color(Color(0.66, 0.74, 0.86));
+	sky_mat->set_ground_horizon_color(Color(0.66, 0.74, 0.86));
+	sky_mat->set_ground_bottom_color(Color(0.18, 0.17, 0.16));
+	graphics.setup(get_viewport(), env.ptr(), sun, xr_active, graphics_arg);
 
 	StaticBody3D *floor = memnew(StaticBody3D);
 	floor->set_name("floor");
@@ -390,6 +398,7 @@ void Wordspace::build_world() {
 	Ref<StandardMaterial3D> fm;
 	fm.instantiate();
 	fm->set_albedo(Color(0.35, 0.38, 0.42));
+	fm->set_roughness(0.85);
 	floor_mesh->set_material_override(fm);
 	floor->add_child(floor_mesh);
 	CollisionShape3D *floor_shape = memnew(CollisionShape3D);
@@ -511,6 +520,7 @@ void Wordspace::_process(double p_delta) {
 	update_turn_status();
 	update_tts();
 	update_controller_models();
+	graphics.process(p_delta);
 }
 
 void Wordspace::poll_claude() {
@@ -875,6 +885,16 @@ json Wordspace::tool_definitions() const {
 			{ { "name", "list_objects" },
 					{ "description", "List every object you created, with id, position, size and colour." },
 					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
+			{ { "name", "set_graphics_quality" },
+					{ "description", "Set the rendering quality. 'max' (on a PC): global illumination, reflections, volumetric fog, soft 8k shadows, MSAA 4x. "
+									 "'balanced': ambient occlusion, glow, soft shadows. 'performance': the lightest. Use when the user asks for "
+									 "e.g. \"max graphics\" or \"performance mode\", or when get_performance shows the frame rate below target." },
+					{ "inputSchema", { { "type", "object" },
+											 { "properties", { { "level", { { "type", "string" }, { "enum", { "max", "balanced", "performance" } } } } } },
+											 { "required", json::array({ "level" }) } } } },
+			{ { "name", "get_performance" },
+					{ "description", "Frame rate, target refresh rate, renderer, GPU and the current graphics quality." },
+					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
 			{ { "name", "get_user_pose" },
 					{ "description", "Where the user's head and hands are right now." },
 					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
@@ -981,6 +1001,17 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 			}
 		}
 		return { out, false };
+	}
+	if (p_name == "set_graphics_quality") {
+		wordspace::Graphics::Level l;
+		if (!wordspace::Graphics::parse(p_args.value("level", std::string()), l)) {
+			return { "level must be max, balanced or performance", true };
+		}
+		graphics.apply(l, "asked by voice");
+		return { graphics.status(), false };
+	}
+	if (p_name == "get_performance") {
+		return { graphics.status(), false };
 	}
 	if (p_name == "get_user_pose") {
 		auto pose = [](Node3D *n) {

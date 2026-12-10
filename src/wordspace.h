@@ -10,6 +10,7 @@
 #include "room_tools.h"
 #include "speech.h"
 #include "tts.h"
+#include "graphics.h"
 #include "world_tools.h"
 
 #include <deque>
@@ -159,6 +160,8 @@ private:
 	std::vector<QueuedRequest> queued_requests; // said while Claude was busy
 
 	// Spoken replies (tts.h); --mute turns them off.
+	wordspace::Graphics graphics;
+	String graphics_arg; // --graphics=max|balanced|performance
 	wordspace::PiperVoice voice;
 	AudioStreamPlayer *voice_player = nullptr;
 	Ref<AudioStreamGeneratorPlayback> voice_playback;
