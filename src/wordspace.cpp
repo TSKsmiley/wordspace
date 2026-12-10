@@ -24,6 +24,7 @@
 #include <godot_cpp/classes/plane_mesh.hpp>
 #include <godot_cpp/classes/procedural_sky_material.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
+#include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/sky.hpp>
 #include <godot_cpp/classes/standard_material3d.hpp>
 #include <godot_cpp/classes/static_body3d.hpp>
@@ -198,8 +199,55 @@ void Wordspace::_ready() {
 		room.set_passthrough(true, info);
 		UtilityFunctions::print("[room] passthrough at start: " + to_godot(info.dump()));
 	}
+	setup_lobby(user_args);
 	set_process(true);
 	set_process_unhandled_input(true);
+}
+
+void Wordspace::setup_lobby(const PackedStringArray &p_args) {
+	test_tools = p_args.has("--test-tools");
+	wordspace::Lobby::Setup ls;
+	ls.root = this;
+	ls.objects = objects_root;
+	ls.floor = Object::cast_to<Node3D>(get_node_or_null(NodePath("floor")));
+	ls.sun = Object::cast_to<Node3D>(get_node_or_null(NodePath("Sun")));
+	ls.world_env = Object::cast_to<WorldEnvironment>(get_node_or_null(NodePath("WorldEnvironment")));
+	ls.head = camera;
+	ls.xr = xr_active;
+	ls.status = [this](const String &t) { set_status(t); };
+	ls.say = [this](const String &t) { voice.say(to_std(t)); };
+	ls.start_tutorial = [this](const String &) { tutorial.start(); };
+	ls.stop_tutorial = [this]() { tutorial.stop(); };
+	ls.quit = [this]() { get_tree()->quit(); };
+	// World save/load hooks (WorldSlots) are wired here once world save is in.
+	lobby.setup(ls);
+
+	wordspace::Tutorial::Setup ts;
+	ts.root = this;
+	ts.head = camera;
+	ts.objects = objects_root;
+	ts.status_panel = status_label;
+	ts.reply_panel = reply_label;
+	ts.xr = xr_active;
+	ts.say = [this](const String &t) { voice.say(to_std(t)); };
+	ts.to_lobby = [this]() {
+		std::string err;
+		lobby.choose(wordspace::LobbyChoice::Lobby, "", err);
+	};
+	tutorial.setup(ts);
+
+	// The lobby comes first, unless a test flag starts straight in a world.
+	bool skip = p_args.has("--no-lobby") || p_args.has("--tutorial");
+	for (const String &a : p_args) {
+		if (a.begins_with("--say=") || a.begins_with("--hear=") || a.begins_with("--seed-cube=")) {
+			skip = true;
+		}
+	}
+	if (p_args.has("--tutorial")) {
+		tutorial.start();
+	} else if (!skip) {
+		lobby.show();
+	}
 }
 
 void Wordspace::_exit_tree() {
@@ -377,6 +425,7 @@ void Wordspace::build_world() {
 	add_child(we);
 
 	DirectionalLight3D *sun = memnew(DirectionalLight3D);
+	sun->set_name("Sun");
 	sun->set_rotation_degrees(Vector3(-50, 30, 0));
 	add_child(sun);
 
@@ -500,11 +549,17 @@ void Wordspace::_process(double p_delta) {
 		}
 	}
 	mcp.drain([this](const std::string &name, const json &args) {
-		return behaviors.run_tool(name, args, [&]() { return handle_tool(name, args); });
+		ToolResult r = behaviors.run_tool(name, args, [&]() { return handle_tool(name, args); });
+		if (!r.is_error) {
+			tutorial.on_tool(name); // the tutorial ticks steps off by the tools Claude used
+		}
+		return r;
 	});
 	behaviors.process(p_delta);
 	world_tools.process(p_delta);
 	room.process(p_delta);
+	lobby.process(p_delta);
+	tutorial.process(p_delta);
 	record_pose();
 	update_voice(p_delta);
 	poll_claude();
@@ -550,6 +605,7 @@ void Wordspace::poll_claude() {
 			UtilityFunctions::print("[claude] turn done in ", ev.get("duration_ms", 0), " ms, error: ", ev.get("is_error", false));
 			clear_ghosts_at = uptime + 1.5;
 			behaviors.end_turn();
+			tutorial.on_turn_done(ev.get("is_error", false));
 			turns_pending = std::max(0, turns_pending - 1);
 			if (ev.get("is_error", false)) {
 				set_status("Something went wrong: " + String(ev.get("result", "")).substr(0, 120));
@@ -664,6 +720,11 @@ void Wordspace::log_event(const String &p_type, const Dictionary &p_data) {
 }
 
 void Wordspace::send_with_context(const String &p_text, const json &p_pointing, const json &p_hands) {
+	// "continue", "new world", ... in the lobby, and "lobby" / "main menu" in a world, are handled here, not by Claude.
+	if (lobby.handle_speech(p_text)) {
+		return;
+	}
+	tutorial.on_request(p_text, p_pointing, p_hands);
 	Transform3D head = camera->get_global_transform();
 	json context = {
 		{ "pointing", p_pointing },
@@ -678,6 +739,9 @@ void Wordspace::send_with_context(const String &p_text, const json &p_pointing, 
 	}
 	if (room.passthrough_on()) {
 		context["passthrough"] = true;
+	}
+	if (tutorial.active()) {
+		context["tutorial"] = tutorial.context();
 	}
 	json behavior_events = behaviors.take_unseen_events();
 	if (!behavior_events.empty()) {
@@ -991,6 +1055,12 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 	}
 	if (wordspace::WorldTools::handles(p_name)) {
 		return world_tools.call(p_name, p_args);
+	}
+	if (test_tools && p_name == "test_lobby") {
+		return lobby.test_tool(p_args);
+	}
+	if (test_tools && p_name == "test_tutorial") {
+		return tutorial.test_tool(p_args);
 	}
 	return { "unknown tool: " + p_name, true };
 }

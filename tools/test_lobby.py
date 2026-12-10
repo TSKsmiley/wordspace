@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""End-to-end test of the lobby and the tutorial.
+
+Starts Wordspace with a dummy Claude and a throwaway user folder, then drives
+it over MCP: spoken lobby commands, clicking a card with the (test) trigger,
+New / Continue / back to the lobby, every tutorial step, and Exit. Saves
+screenshots of the lobby and the tutorial panel when it can render (xvfb-run).
+
+    tools/test_lobby.py [--godot godot] [--port 7981] [--out /tmp/wordspace-lobby]
+
+Test tooling only: nothing here ships in the app.
+"""
+import argparse
+import base64
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+ap = argparse.ArgumentParser()
+ap.add_argument("--godot", default=os.environ.get("GODOT", "godot"))
+ap.add_argument("--port", type=int, default=7981)
+ap.add_argument("--out", default="/tmp/wordspace-lobby")
+ap.add_argument("--keep", action="store_true")
+opt = ap.parse_args()
+os.makedirs(opt.out, exist_ok=True)
+
+tmp = tempfile.mkdtemp(prefix="wordspace-lobby-")
+env = dict(os.environ, XDG_DATA_HOME=tmp, HOME=tmp)
+URL = f"http://127.0.0.1:{opt.port}/mcp"
+failures = []
+next_id = [0]
+
+
+def rpc(method, params=None):
+    next_id[0] += 1
+    body = json.dumps({"jsonrpc": "2.0", "id": next_id[0], "method": method, "params": params or {}}).encode()
+    req = urllib.request.Request(URL, body, {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        return json.loads(r.read())
+
+
+def tool(_tool, **args):
+    res = rpc("tools/call", {"name": _tool, "arguments": args})["result"]
+    block = res["content"][0]
+    if block.get("type") == "image":
+        return block, res["isError"]
+    try:
+        return json.loads(block["text"]), res["isError"]
+    except ValueError:
+        return block["text"], res["isError"]
+
+
+def check(cond, what, detail=None):
+    print(("ok   " if cond else "FAIL ") + what)
+    if not cond:
+        failures.append(what)
+        if detail is not None:
+            print("     ", json.dumps(detail)[:1500])
+
+
+def lobby(action="state", **kw):
+    return tool("test_lobby", action=action, **kw)[0]
+
+
+def tut(action="state", **kw):
+    return tool("test_tutorial", action=action, **kw)[0]
+
+
+def wait_for(pred, secs=3.0):
+    end = time.time() + secs
+    while time.time() < end:
+        v = pred()
+        if v:
+            return v
+        time.sleep(0.1)
+    return pred()
+
+
+def screenshot(name, **kw):
+    img, err = tool("capture_view", width=1280, height=720, **kw)
+    if err or not isinstance(img, dict) or img.get("type") != "image":
+        print("     (no screenshot:", str(img)[:200], ")")
+        return
+    path = os.path.join(opt.out, name)
+    with open(path, "wb") as f:
+        f.write(base64.b64decode(img["data"]))
+    print("     screenshot", path)
+
+
+cmd = [opt.godot]
+if shutil.which("xvfb-run") and not os.environ.get("DISPLAY"):
+    cmd = ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24", opt.godot, "--rendering-driver", "opengl3"]
+elif not os.environ.get("DISPLAY"):
+    cmd = [opt.godot, "--headless"]
+subprocess.run([opt.godot, "--headless", "--path", os.path.join(ROOT, "game"), "--import"],
+               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=180)
+log_path = os.path.join(tmp, "godot.log")
+log = open(log_path, "w")
+app = subprocess.Popen(cmd + ["--xr-mode", "off", "--path", os.path.join(ROOT, "game"), "--",
+                              "--flat", "--claude=/bin/true", "--mute", f"--port={opt.port}", "--test-tools"],
+                       env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+try:
+    for _ in range(150):
+        try:
+            rpc("initialize")
+            break
+        except Exception:
+            time.sleep(0.2)
+    else:
+        raise SystemExit("Wordspace did not start")
+    time.sleep(1.0)
+
+    # ---- the lobby at startup
+    s = lobby()
+    check(s["active"], "lobby is shown at startup", s)
+    check([c["id"] for c in s["cards"]] == ["continue", "new", "tutorial", "exit"], "four cards in order", s)
+    check(not s["can_continue"] and not s["cards"][0]["enabled"], "Continue is disabled with no saved world", s)
+    check("No saved world" in s["cards"][0]["subtitle"], "Continue says there is no saved world", s)
+    check(not s["world_visible"], "the world is hidden behind the lobby", s)
+    screenshot("lobby.jpg")
+    screenshot("lobby_wide.jpg", **{"from": "custom", "position": [0, 2.6, 3.2], "look_at": [0, 1.2, -2.0], "fov": 70})
+
+    # ---- speech parsing
+    cases = [
+        ("Continue.", True, "continue", ""), ("resume my last world", True, "continue", ""),
+        ("New world.", True, "new", ""), ("new world called castle", True, "new", "castle"),
+        ("make a new one named my forest", True, "new", "my forest"), ("Tutorial", True, "tutorial", ""),
+        ("teach me how this works", True, "tutorial", ""), ("Exit.", True, "exit", ""), ("quit", True, "exit", ""),
+        ("Thank you.", True, "none", ""), ("lobby", False, "lobby", ""), ("Go back to the lobby.", False, "lobby", ""),
+        ("main menu", False, "lobby", ""), ("build a lobby with a desk", False, "none", ""),
+        ("continue", False, "none", ""), ("make a red cube", False, "none", ""),
+    ]
+    for text, in_lobby, want, name in cases:
+        r = lobby("parse", text=text, in_lobby=in_lobby)
+        check(r["choice"] == want and r["name"] == name, f"parse {text!r} ({'lobby' if in_lobby else 'world'}) -> {want} {name}", r)
+
+    r = lobby("say", text="Thank you.")
+    check(r["handled"] and r["state"]["active"], "unrelated speech in the lobby stays in the lobby", r)
+    r = lobby("say", text="continue")
+    check(r["state"]["active"], "continue with no saved world stays in the lobby", r)
+
+    # ---- New by voice, with a name
+    r = lobby("say", text="new world called castle")
+    check(r["handled"], "\"new world called castle\" is handled", r)
+    s = wait_for(lambda: (lambda x: x if not x["active"] and not x["fading"] else None)(lobby()))
+    check(s and not s["active"] and s["world_visible"] and s["world"] == "castle", "new world 'castle' is open", s)
+    cube, err = tool("spawn_cube", position=[0, 0.15, -1.5], color="orange")
+    check(not err, "can build in the new world", cube)
+
+    # ---- in a world, "build a lobby" goes to Claude, "lobby" goes back
+    r = lobby("say", text="build a lobby with a desk")
+    check(not r["handled"], "\"build a lobby with a desk\" goes to Claude", r)
+    r = lobby("say", text="Go back to the lobby.")
+    check(r["handled"], "\"go back to the lobby\" is handled", r)
+    s = wait_for(lambda: (lambda x: x if x["active"] and not x["fading"] else None)(lobby()))
+    check(s and s["active"] and s["can_continue"], "back in the lobby, Continue is available", s)
+    check(s and "castle" in s["cards"][0]["subtitle"], "Continue names the world", s)
+
+    # ---- click Continue with the trigger, aiming at the card (the real pointing path)
+    lobby("look_at", option="continue")
+    time.sleep(0.2)
+    s = lobby()
+    check(s["cards"][0]["hovered"], "aiming at Continue highlights it", s)
+    screenshot("lobby_hover.jpg")
+    tool("test_input", button="trigger", hand="right", down=True)
+    time.sleep(0.2)
+    tool("test_input", button="trigger", hand="right", down=False)
+    tool("test_input", button="trigger", hand="right")
+    s = wait_for(lambda: (lambda x: x if not x["active"] and not x["fading"] else None)(lobby()))
+    check(s and not s["active"], "clicking Continue enters the world", s)
+    objs, _ = tool("list_objects")
+    check(any(o.get("id") == cube.get("id") for o in objs), "the world you left is still there", objs)
+
+    # ---- poke-style: press the pedestal button for Tutorial
+    lobby("say", text="main menu")
+    wait_for(lambda: lobby()["active"] and not lobby()["fading"])
+    lobby("look_at", option="tutorial", button=True)
+    time.sleep(0.2)
+    tool("test_input", button="trigger", hand="right", down=True)
+    time.sleep(0.2)
+    tool("test_input", button="trigger", hand="right", down=False)
+    tool("test_input", button="trigger", hand="right")
+    s = wait_for(lambda: (lambda x: x if not x["active"] and not x["fading"] else None)(lobby()))
+    check(s and not s["active"], "pressing the Tutorial pedestal button starts the tutorial", s)
+    t = tut()
+    check(t["active"] and t["step"] == "talk", "tutorial starts at 'talk'", t)
+    objs, _ = tool("list_objects")
+    check(objs == [], "the tutorial starts in an empty world", objs)
+    time.sleep(0.3)
+    screenshot("tutorial.jpg")
+
+    def turn(text, tools, pointing=None, hands=None):
+        tut("request", text=text, pointing=pointing or [], hands=hands or [])
+        results = []
+        for name, args in tools:
+            results.append(tool(name, **args))
+        tut("turn_done")
+        return results
+
+    def advance(expect):
+        tut("advance")
+        t = wait_for(lambda: (lambda x: x if x["step"] == expect else None)(tut()), 2.0)
+        check(t and t["step"] == expect, f"tutorial moves on to '{expect}'", tut())
+
+    # talk
+    turn("look around", [("list_objects", {})])
+    check(not tut()["completed"], "a look-only turn does not complete 'talk'", tut())
+    (c1, _), = turn("make a red cube", [("spawn_cube", {"position": [0, 0.15, -1.5]})])
+    check(tut()["completed"], "'talk' completes when Claude builds something", tut())
+    advance("there")
+    # there
+    turn("put a blue ball there", [("spawn_cube", {"position": [0.5, 0.15, -1.5]})])
+    check(not tut()["completed"], "'there' needs pointing", tut())
+    pointing = [{"word": "there", "gesture": True, "hit": {"point": [0.5, 0, -2], "object_id": ""}}]
+    turn("put a blue ball there", [("spawn_cube", {"position": [0.5, 0.15, -2]})], pointing)
+    check(tut()["completed"], "'there' completes with pointing", tut())
+    advance("this")
+    # this
+    pointing = [{"word": "this", "gesture": True, "hit": {"point": [0, 0.15, -1.5], "object_id": c1["id"]}}]
+    turn("make this bigger", [("move_object", {"id": c1["id"], "position": [0, 0.3, -1.5]})], pointing)
+    check(tut()["completed"], "'this' completes when pointing at an object", tut())
+    advance("hands")
+    # hands (flatscreen: any change)
+    turn("make a box one metre wide", [("spawn_cube", {"position": [-1, 0.5, -2], "size": 1.0})])
+    check(tut()["completed"], "'hands' completes on flatscreen with a size", tut())
+    advance("wrists")
+    t = tut()
+    check(t["skip_label"] == "Next", "wrist step on flatscreen has a Next button", t)
+    tut("skip")
+    t = tut()
+    check(t["step"] == "prefab", "Next moves on to 'prefab'", t)
+    # prefab
+    p, perr = tool("insert_prefab", prefab="push_button", position=[0.3, 0, -1.2])
+    tut("turn_done")
+    check(not perr and tut()["completed"], "'prefab' completes with insert_prefab", [p, tut()])
+    advance("save")
+    pid = p.get("id") if isinstance(p, dict) else None
+    sv, serr = tool("save_prefab", object_id=pid, name="my_button")
+    tut("turn_done")
+    check(not serr and tut()["completed"], "'save' completes with save_prefab", [sv, tut()])
+    advance("undo")
+    tut("request", text="undo")
+    u, uerr = tool("undo")
+    tut("turn_done")
+    check(not uerr and tut()["completed"], "'undo' completes with undo", [u, tut()])
+    advance("finish")
+    t = tut()
+    check(t["skip_label"] == "Done", "last step offers Done", t)
+    screenshot("tutorial_finish.jpg")
+
+    # tutorial -> lobby by voice
+    lobby("say", text="lobby")
+    s = wait_for(lambda: (lambda x: x if x["active"] and not x["fading"] else None)(lobby()))
+    check(s and s["active"] and not tut()["active"], "saying 'lobby' ends the tutorial and opens the lobby", [s, tut()])
+
+    # ---- Exit
+    lobby("press", option="exit")
+    try:
+        code = app.wait(timeout=6)
+        check(code == 0, "Exit closes the app cleanly", code)
+    except subprocess.TimeoutExpired:
+        check(False, "Exit closes the app")
+finally:
+    if app.poll() is None:
+        os.killpg(app.pid, 9)
+    log.close()
+    errors = [l for l in open(log_path) if "ERROR" in l or "SCRIPT ERROR" in l]
+    check(not [e for e in errors if "lobby" in e.lower() or "tutorial" in e.lower()], "no lobby/tutorial errors in the log", errors[:10])
+    if failures or opt.keep:
+        print("---- godot log (last 60 lines) ----")
+        print("".join(open(log_path).readlines()[-60:]))
+    if not opt.keep:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+print(f"\n{'FAILED' if failures else 'PASSED'}: {len(failures)} failure(s)")
+sys.exit(1 if failures else 0)
