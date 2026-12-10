@@ -3,6 +3,12 @@ project(wordspace LANGUAGES CXX)
 
 include(FetchContent)
 
+find_program(CCACHE_PROGRAM ccache)
+if(CCACHE_PROGRAM)
+    set(CMAKE_C_COMPILER_LAUNCHER ${CCACHE_PROGRAM})
+    set(CMAKE_CXX_COMPILER_LAUNCHER ${CCACHE_PROGRAM})
+endif()
+
 # godot-cpp (official C++ bindings), pinned as a git submodule
 # cpp-httplib and nlohmann/json need C++ exceptions
 set(GODOTCPP_DISABLE_EXCEPTIONS OFF CACHE BOOL "" FORCE)
@@ -27,6 +33,17 @@ set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+# Speech on the GPU through Vulkan, when the Vulkan headers and glslc are installed
+# (pacman: vulkan-headers shaderc). Vulkan also runs on the Steam Frame's GPU.
+find_package(Vulkan QUIET COMPONENTS glslc)
+if(Vulkan_FOUND AND Vulkan_glslc_FOUND)
+    set(WORDSPACE_GPU_SPEECH_DEFAULT ON)
+else()
+    set(WORDSPACE_GPU_SPEECH_DEFAULT OFF)
+endif()
+option(WORDSPACE_GPU_SPEECH "Run whisper on the GPU with Vulkan" ${WORDSPACE_GPU_SPEECH_DEFAULT})
+set(GGML_VULKAN ${WORDSPACE_GPU_SPEECH} CACHE BOOL "" FORCE)
+message(STATUS "Wordspace: speech on GPU (Vulkan): ${WORDSPACE_GPU_SPEECH}")
 FetchContent_Declare(whisper
     GIT_REPOSITORY https://github.com/ggml-org/whisper.cpp.git
     GIT_TAG v1.9.6
@@ -45,6 +62,8 @@ add_library(wordspace SHARED
     src/model_import.cpp)
 
 target_link_libraries(wordspace PRIVATE godot-cpp httplib::httplib nlohmann_json::nlohmann_json whisper)
+
+target_compile_definitions(wordspace PRIVATE WORDSPACE_GPU_SPEECH=$<BOOL:${WORDSPACE_GPU_SPEECH}>)
 
 get_target_property(GODOTCPP_SUFFIX godot-cpp GODOTCPP_SUFFIX)
 set(OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/game/bin/")

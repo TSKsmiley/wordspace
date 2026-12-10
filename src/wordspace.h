@@ -79,6 +79,7 @@ private:
 	void update_voice(double p_delta);
 	void talk_begin();
 	void talk_end();
+	void talk_finish();
 	void on_transcript(const wordspace::Transcript &p_t);
 	const PoseSample *pose_at(uint64_t p_t_usec) const;
 	PointingRay cast_ray(const String &p_source, const Transform3D &p_xform) const;
@@ -103,6 +104,7 @@ private:
 	double mic_rate = 48000.0;
 	std::deque<PoseSample> poses; // last 15 s
 	bool talking = false;
+	double finish_at = -1.0; // after release, keep recording briefly so the last word is not cut off
 	uint64_t talk_start_usec = 0;
 	std::vector<float> talk_audio; // mono, at talk_audio_rate
 	double talk_audio_rate = 48000.0;
