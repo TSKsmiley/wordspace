@@ -4,6 +4,7 @@
 // desktop) to ask Claude to put a cube where you are pointing.
 #pragma once
 
+#include "behavior_host.h"
 #include "claude_session.h"
 #include "mcp_server.h"
 #include "speech.h"
@@ -125,6 +126,7 @@ private:
 	Label3D *status_label = nullptr;
 	Node3D *objects_root = nullptr;
 
+	BehaviorHost behaviors; // live behaviors, error feedback, watchdog, undo (behavior_host.h)
 	wordspace::McpServer mcp;
 	wordspace::ClaudeSession claude;
 };

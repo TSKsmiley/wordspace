@@ -1,0 +1,185 @@
+#include "behavior.h"
+
+#include "behavior_host.h"
+
+#include <godot_cpp/classes/box_mesh.hpp>
+#include <godot_cpp/classes/capsule_mesh.hpp>
+#include <godot_cpp/classes/cylinder_mesh.hpp>
+#include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/plane_mesh.hpp>
+#include <godot_cpp/classes/prism_mesh.hpp>
+#include <godot_cpp/classes/sphere_mesh.hpp>
+#include <godot_cpp/classes/standard_material3d.hpp>
+#include <godot_cpp/classes/timer.hpp>
+#include <godot_cpp/classes/torus_mesh.hpp>
+#include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
+namespace godot {
+
+void Behavior::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_behavior_id", "id"), &Behavior::set_behavior_id);
+	ClassDB::bind_method(D_METHOD("get_behavior_id"), &Behavior::get_behavior_id);
+	ClassDB::bind_method(D_METHOD("set_script_path", "path"), &Behavior::set_script_path);
+	ClassDB::bind_method(D_METHOD("get_script_path"), &Behavior::get_script_path);
+	ClassDB::bind_method(D_METHOD("set_params", "params"), &Behavior::set_params);
+	ClassDB::bind_method(D_METHOD("get_params"), &Behavior::get_params);
+	ClassDB::bind_method(D_METHOD("set_enabled", "enabled"), &Behavior::set_enabled);
+	ClassDB::bind_method(D_METHOD("is_enabled"), &Behavior::is_enabled);
+	ClassDB::bind_method(D_METHOD("get_target"), &Behavior::get_target);
+	ClassDB::bind_method(D_METHOD("get_elapsed"), &Behavior::get_elapsed);
+	ClassDB::bind_method(D_METHOD("spawn_shape", "shape", "size", "color"), &Behavior::spawn_shape, DEFVAL(Vector3(0.3, 0.3, 0.3)), DEFVAL(Color(0.9, 0.9, 0.9)));
+	ClassDB::bind_method(D_METHOD("after", "seconds"), &Behavior::after);
+	ClassDB::bind_method(D_METHOD("user_head"), &Behavior::user_head);
+	ClassDB::bind_method(D_METHOD("user_hand", "side"), &Behavior::user_hand);
+	ClassDB::bind_method(D_METHOD("find_object", "id"), &Behavior::find_object);
+	ClassDB::bind_method(D_METHOD("list_objects"), &Behavior::list_objects);
+	ClassDB::bind_method(D_METHOD("note", "text"), &Behavior::note);
+	ClassDB::bind_method(D_METHOD("log_event", "type", "data"), &Behavior::log_event, DEFVAL(Dictionary()));
+
+	// Storage only: kept by duplicate() (undo snapshots), hidden from the inspector.
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "behavior_id", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_behavior_id", "get_behavior_id");
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "script_path", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_script_path", "get_script_path");
+	ADD_PROPERTY(PropertyInfo(Variant::DICTIONARY, "params", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_params", "get_params");
+	ADD_PROPERTY(PropertyInfo(Variant::BOOL, "enabled", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_enabled", "is_enabled");
+	ADD_PROPERTY(PropertyInfo(Variant::OBJECT, "target", PROPERTY_HINT_NODE_TYPE, "Node3D", PROPERTY_USAGE_NONE), "", "get_target");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "elapsed", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_NONE), "", "get_elapsed");
+}
+
+void Behavior::_enter_tree() {
+	if (Engine::get_singleton()->is_editor_hint()) {
+		return;
+	}
+	set_process_mode(enabled ? PROCESS_MODE_INHERIT : PROCESS_MODE_DISABLED);
+	if (BehaviorHost *h = BehaviorHost::get_singleton()) {
+		h->register_behavior(this);
+	}
+}
+
+void Behavior::_exit_tree() {
+	if (BehaviorHost *h = BehaviorHost::get_singleton()) {
+		h->unregister_behavior(this);
+	}
+}
+
+void Behavior::set_enabled(bool p_enabled) {
+	enabled = p_enabled;
+	if (is_inside_tree()) {
+		set_process_mode(enabled ? PROCESS_MODE_INHERIT : PROCESS_MODE_DISABLED);
+	}
+}
+
+Node3D *Behavior::get_target() const {
+	return Object::cast_to<Node3D>(get_parent());
+}
+
+MeshInstance3D *Behavior::spawn_shape(const String &p_shape, const Vector3 &p_size, const Color &p_color) {
+	Ref<Mesh> mesh;
+	const String s = p_shape.to_lower();
+	if (s == "sphere") {
+		Ref<SphereMesh> m;
+		m.instantiate();
+		m->set_radius(p_size.x * 0.5);
+		m->set_height(p_size.y);
+		mesh = m;
+	} else if (s == "cylinder") {
+		Ref<CylinderMesh> m;
+		m.instantiate();
+		m->set_top_radius(p_size.x * 0.5);
+		m->set_bottom_radius(p_size.x * 0.5);
+		m->set_height(p_size.y);
+		mesh = m;
+	} else if (s == "capsule") {
+		Ref<CapsuleMesh> m;
+		m.instantiate();
+		m->set_radius(p_size.x * 0.5);
+		m->set_height(p_size.y);
+		mesh = m;
+	} else if (s == "cone") {
+		Ref<CylinderMesh> m;
+		m.instantiate();
+		m->set_top_radius(0.0);
+		m->set_bottom_radius(p_size.x * 0.5);
+		m->set_height(p_size.y);
+		mesh = m;
+	} else if (s == "torus") {
+		Ref<TorusMesh> m;
+		m.instantiate();
+		m->set_outer_radius(p_size.x * 0.5);
+		m->set_inner_radius(p_size.x * 0.5 - p_size.y);
+		mesh = m;
+	} else if (s == "plane") {
+		Ref<PlaneMesh> m;
+		m.instantiate();
+		m->set_size(Vector2(p_size.x, p_size.z));
+		mesh = m;
+	} else if (s == "prism") {
+		Ref<PrismMesh> m;
+		m.instantiate();
+		m->set_size(p_size);
+		mesh = m;
+	} else {
+		Ref<BoxMesh> m;
+		m.instantiate();
+		m->set_size(p_size);
+		mesh = m;
+	}
+	MeshInstance3D *mi = memnew(MeshInstance3D);
+	mi->set_mesh(mesh);
+	Ref<StandardMaterial3D> mat;
+	mat.instantiate();
+	mat->set_albedo(p_color);
+	if (p_color.a < 1.0) {
+		mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+	}
+	mi->set_material_override(mat);
+	add_child(mi);
+	return mi;
+}
+
+Signal Behavior::after(double p_seconds) {
+	// A one-shot Timer child, so it pauses with the behavior and dies with it.
+	Timer *t = memnew(Timer);
+	t->set_one_shot(true);
+	t->set_wait_time(MAX(p_seconds, 0.001));
+	t->set_autostart(true);
+	add_child(t);
+	t->connect("timeout", Callable(t, "queue_free"), Object::CONNECT_ONE_SHOT | Object::CONNECT_DEFERRED);
+	return Signal(t, "timeout");
+}
+
+Transform3D Behavior::user_head() const {
+	BehaviorHost *h = BehaviorHost::get_singleton();
+	return h ? h->head_transform() : Transform3D();
+}
+
+Transform3D Behavior::user_hand(const String &p_side) const {
+	BehaviorHost *h = BehaviorHost::get_singleton();
+	return h ? h->hand_transform(p_side) : Transform3D();
+}
+
+Node3D *Behavior::find_object(const String &p_id) const {
+	BehaviorHost *h = BehaviorHost::get_singleton();
+	return h ? h->find_object(p_id) : nullptr;
+}
+
+Array Behavior::list_objects() const {
+	BehaviorHost *h = BehaviorHost::get_singleton();
+	return h ? h->list_objects() : Array();
+}
+
+void Behavior::note(const String &p_text) {
+	if (BehaviorHost *h = BehaviorHost::get_singleton()) {
+		h->add_note(this, p_text);
+	}
+}
+
+void Behavior::log_event(const String &p_type, const Dictionary &p_data) {
+	if (BehaviorHost *h = BehaviorHost::get_singleton()) {
+		Dictionary d = p_data.duplicate();
+		d["behavior_id"] = behavior_id;
+		h->log_event(p_type, d);
+	}
+}
+
+} // namespace godot

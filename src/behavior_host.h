@@ -1,0 +1,221 @@
+// Runs the live behaviors Claude writes (milestone 2):
+//  - the sandbox: behavior scripts live in <world>/behaviors/*.gd, which Claude
+//    writes with its own file tools; the world folder is a git repo the app
+//    commits to after each change
+//  - static check (script_check.h) and compile (GDScript::reload) before load,
+//    with errors handed back to Claude
+//  - hot reload: changed files are picked up and attached instances replaced
+//  - a watchdog that times every _tick() and switches off behaviors that are
+//    too slow or keep erroring, plus a hang marker for loops that never return
+//  - undo: one snapshot of the world (Objects and WorldBehaviors subtrees plus
+//    the behavior files) at the start of each user turn
+//  - the MCP tools for all of the above
+#pragma once
+
+#include "mcp_server.h"
+
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <map>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <godot_cpp/classes/gd_script.hpp>
+#include <godot_cpp/classes/logger.hpp>
+#include <godot_cpp/classes/node3d.hpp>
+#include <godot_cpp/classes/script_backtrace.hpp>
+
+namespace godot {
+
+class Behavior;
+
+// Catches engine errors (OS.add_logger) so script errors can be tied to the
+// behavior file they came from. Called from any thread.
+class BehaviorErrorLogger : public Logger {
+	GDCLASS(BehaviorErrorLogger, Logger)
+
+public:
+	struct Entry {
+		std::string file; // resource path of the script, if one was found
+		int line = 0;
+		std::string message;
+		bool warning = false;
+	};
+
+	void _log_error(const String &p_function, const String &p_file, int32_t p_line, const String &p_code,
+			const String &p_rationale, bool p_editor_notify, int32_t p_error_type,
+			const TypedArray<Ref<ScriptBacktrace>> &p_script_backtraces) override;
+	void _log_message(const String &p_message, bool p_error) override {}
+
+	void set_prefix(const std::string &p_prefix);
+	std::vector<Entry> take();
+
+protected:
+	static void _bind_methods() {}
+
+private:
+	std::mutex mutex;
+	std::string prefix; // only errors from scripts under this path are kept
+	std::vector<Entry> entries;
+};
+
+class BehaviorHost {
+public:
+	struct Links {
+		Node3D *root = nullptr; // the Wordspace node; WorldBehaviors is added under it
+		Node3D *objects_root = nullptr;
+		Node3D *head = nullptr;
+		Node3D *left_hand = nullptr;
+		Node3D *right_hand = nullptr;
+		std::function<void(const String &)> set_status;
+	};
+
+	BehaviorHost();
+	~BehaviorHost();
+
+	static BehaviorHost *get_singleton() { return singleton; }
+
+	// world_res: resource path of the world folder, e.g. "user://worlds/default".
+	void setup(const Links &p_links, const String &p_world_res);
+	void shutdown();
+	void process(double p_delta);
+
+	// MCP
+	nlohmann::json tool_definitions() const;
+	bool handles(const std::string &p_name) const;
+	// Runs a tool call. Calls outside a user turn get a turn of their own so undo sees them.
+	wordspace::ToolResult run_tool(const std::string &p_name, const nlohmann::json &p_args,
+			const std::function<wordspace::ToolResult()> &p_other);
+
+	// Turn boundaries: begin when a user request goes to Claude, end on its result.
+	void begin_turn(const String &p_label);
+	void end_turn();
+	// Behavior events Claude hasn't seen (switched off, errors), for the next <context>.
+	nlohmann::json take_unseen_events();
+
+	// Extra system prompt text and the Claude Code permission rules for the sandbox.
+	static std::string system_prompt();
+	static std::vector<std::string> allowed_tools();
+
+	// Used by Behavior nodes.
+	void register_behavior(Behavior *p_b);
+	void unregister_behavior(Behavior *p_b);
+	Node3D *find_object(const String &p_id) const;
+	Array list_objects() const;
+	Transform3D head_transform() const;
+	Transform3D hand_transform(const String &p_side) const;
+	void add_note(Behavior *p_b, const String &p_text);
+	void log_event(const String &p_type, const Dictionary &p_data);
+
+	// Watchdog limits.
+	double budget_usec = 2000.0; // per behavior per frame
+	int slow_frames_limit = 45; // consecutive slow ticks before switching off
+	double spike_usec = 50000.0; // a single tick this slow switches off at once
+	int error_limit = 10; // runtime errors within error_window seconds
+	double error_window = 5.0;
+
+private:
+	struct Compiled {
+		std::string source;
+		Ref<GDScript> script; // null if it failed
+		nlohmann::json issues; // static check issues and compile errors
+		bool ok = false;
+	};
+	struct Snapshot {
+		Node *objects = nullptr;
+		Node *world = nullptr;
+		std::map<std::string, std::string> files; // relative path -> source
+		std::string label;
+	};
+	struct ScriptErrors {
+		std::deque<double> times; // uptime of recent runtime errors
+		nlohmann::json last; // last error
+		int total = 0;
+	};
+
+	// Paths: rel is relative to the world folder ("behaviors/spin.gd").
+	bool valid_rel(const std::string &p_rel, std::string &r_error) const;
+	String res_path(const std::string &p_rel) const;
+	std::string abs_path(const std::string &p_rel) const;
+	std::map<std::string, std::string> read_behavior_files() const;
+
+	Compiled &compile(const std::string &p_rel, const std::string &p_source);
+	Behavior *instantiate(const Compiled &p_c, const std::string &p_rel, const String &p_id, const Dictionary &p_params);
+	Behavior *find_behavior(const String &p_id) const;
+	std::vector<Behavior *> behaviors() const;
+	void scan_files(bool p_force);
+	void hot_reload(const std::string &p_rel);
+	void collect_runtime_errors();
+	void disable(Behavior *p_b, const std::string &p_reason);
+	void push_event(nlohmann::json p_event);
+	nlohmann::json describe(Behavior *p_b) const;
+
+	Snapshot capture();
+	void restore(Snapshot &p_s);
+	void free_snapshot(Snapshot &p_s);
+	void git(const std::string &p_message);
+	void git_worker();
+	void write_api_doc();
+	void hang_watch();
+
+	wordspace::ToolResult tool_attach(const nlohmann::json &p_args);
+	wordspace::ToolResult tool_detach(const nlohmann::json &p_args);
+	wordspace::ToolResult tool_list(const nlohmann::json &p_args);
+	wordspace::ToolResult tool_check(const nlohmann::json &p_args);
+	wordspace::ToolResult tool_errors(const nlohmann::json &p_args);
+	wordspace::ToolResult tool_undo(const nlohmann::json &p_args);
+
+	static BehaviorHost *singleton;
+
+	Links links;
+	Node3D *world_root = nullptr; // "WorldBehaviors"
+	String world_res; // "user://worlds/default"
+	std::string world_abs; // absolute path of the same
+	std::string sandbox_prefix; // "user://worlds/default/"
+	bool ready = false;
+	bool test_tools = false;
+	double uptime = 0.0;
+	double next_scan = 0.0;
+	int next_behavior_number = 1;
+
+	Ref<BehaviorErrorLogger> logger;
+	std::vector<uint64_t> registry; // ObjectIDs of Behavior nodes in the tree
+	std::map<std::string, Compiled> compiled; // by rel path
+	std::map<std::string, std::string> known_files; // what the last scan saw
+	std::map<std::string, ScriptErrors> script_errors;
+	std::deque<nlohmann::json> events; // last 100
+	size_t unseen_from = 0; // events[unseen_from..] not yet in a <context>
+	uint64_t event_counter = 0;
+
+	// Undo
+	bool turn_open = false;
+	bool turn_auto = false;
+	bool turn_dirty = false;
+	bool turn_has_pending = false;
+	Snapshot pending;
+	std::vector<Snapshot> undo_stack; // oldest first
+	int max_snapshots = 30;
+	int turn_number = 0;
+
+	// git runs on its own thread so commits never stall a frame
+	std::thread git_thread;
+	std::mutex git_mutex;
+	std::condition_variable git_cv;
+	std::deque<std::string> git_queue;
+	bool git_stop = false;
+	bool git_available = false;
+
+	// Hang watchdog: if one _tick() runs for seconds, write a marker file so the
+	// next start can tell Claude which script froze the app.
+	std::thread hang_thread;
+	std::atomic<bool> hang_stop{ false };
+	std::atomic<uint64_t> ticking_since_usec{ 0 };
+	std::mutex ticking_mutex;
+	std::string ticking_script;
+};
+
+} // namespace godot

@@ -34,6 +34,21 @@ godot --path game --xr-mode off -- --flat \
 
 `--hear=` plays a WAV as if spoken, 2.5 s after start. `--aim=t:x,y,z;...` turns the crosshair to look at a world point at each time (seconds from the start of the clip). `--seed-cube=x,y,z` starts with a green cube.
 
+## Milestone 2: live behaviors (branch `claude/project-thread-uql1x6`)
+
+Claude can give objects behaviour by writing GDScript while you watch: "make that cube spin", "make the ball follow me".
+
+- Claude writes `behaviors/*.gd` in the world folder (`user://worlds/default`, Claude Code's working folder) with its own Write/Edit tools, limited to `behaviors/`. Every script `extends Behavior`, a C++ class (`src/behavior.cpp`) placed as a child of the object it drives, with helpers such as `target`, `params`, `spawn_shape()`, `after(seconds)`, `user_head()`, `user_hand()` and `find_object()`. The API doc the app writes to `.wordspace/behavior_api.md` (imported by the world's `CLAUDE.md`) is what Claude reads.
+- **Static check** (`src/script_check.cpp`): scripts that use `OS`, files, networking, `Engine`, `get_tree()`, `/root` paths, `class_name` or loads outside the world folder are refused with the line and a hint. Risk reduction, not a security boundary.
+- **Compile check:** scripts are compiled with `GDScript.reload()`; errors (with line numbers) come back in the tool result, and a bad edit keeps the old version running.
+- **Hot reload:** editing an attached script reloads every instance of it.
+- **Watchdog:** each `_tick(delta)` is timed. A behavior is switched off when it takes over 2 ms for 45 frames in a row, 50 ms once, or raises 10 errors in 5 s. Engine errors are caught with a `Logger` and tied to the script and line. A loop that never returns can't be stopped, but the next start tells Claude which script froze.
+- **Undo:** the world (Objects and WorldBehaviors) and the behavior files are snapshotted when each request goes to Claude; requests that changed nothing leave no step. "Undo that" rolls back the whole last request. The world folder is also a git repo with one commit per request.
+- Claude gets `behavior_events` (errors, behaviors switched off) in the next request's `<context>`.
+- MCP tools: `attach_behavior`, `detach_behavior`, `list_behaviors`, `check_script`, `get_errors`, `undo`.
+
+Tests: `tools/test_behaviors.py --godot /path/to/godot` runs the app headless with a dummy Claude and drives the MCP tools (45 checks: attach, hot reload, compile and runtime errors, watchdog, undo, git). The checker has unit tests: `cmake -B build -DWORDSPACE_TESTS=ON && cmake --build build --target script_check_test && build/script_check_test`.
+
 ## Milestone 0
 
 - XR rig with both controllers and pointer rays, a floor, a sky and a status panel.
@@ -59,7 +74,7 @@ godot --path game --xr-mode off -- --flat
 
 `--xr-mode off` stops Godot from trying OpenXR at all. Without a headset Godot falls back to flatscreen on its own; the "OpenXR failed to start" popup is turned off in the project settings.
 
-Options after `--`: `--flat` forces flatscreen, `--say="put a cube there"` sends one request from the crosshair two seconds after start (for tests), `--claude=/path/to/claude` picks a Claude Code binary (default: `claude` on PATH, then `~/.local/bin/claude`).
+Options after `--`: `--flat` forces flatscreen, `--port=7878` sets the MCP port, `--say="put a cube there"` sends one request from the crosshair two seconds after start (for tests), `--claude=/path/to/claude` picks a Claude Code binary (default: `claude` on PATH, then `~/.local/bin/claude`).
 
 ## Layout
 
@@ -70,6 +85,9 @@ Options after `--`: `--flat` forces flatscreen, `--say="put a cube there"` sends
 | `src/claude_session.cpp` | Runs Claude Code and talks stream-json over pipes |
 | `src/voice.cpp` | Push to talk, pose history, pointing words, ghosts |
 | `src/speech.cpp` | whisper.cpp wrapper with word timestamps |
+| `src/behavior.cpp` | `Behavior` base class for scripts Claude writes |
+| `src/behavior_host.cpp` | Loads, checks, hot-reloads and times behaviors; undo; behavior MCP tools |
+| `src/script_check.cpp` | Static check of behavior scripts |
 | `tools/` | Model download and test voice clip scripts |
 | `game/` | Godot project |
 | `extern/godot-cpp` | Official C++ bindings (submodule, `godot-4.5-stable`, works with 4.7) |
