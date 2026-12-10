@@ -64,6 +64,25 @@ bool is_pointing_word(const std::string &raw, std::string &clean) {
 	return false;
 }
 
+// Words that can mean "as big as my hands show": "this wide", "the width of my
+// hands", "about this big", "between my hands".
+bool is_size_word(const std::string &raw) {
+	std::string clean;
+	for (char c : raw) {
+		if (std::isalpha((unsigned char)c)) {
+			clean += (char)std::tolower((unsigned char)c);
+		}
+	}
+	static const char *words[] = { "wide", "width", "big", "size", "long", "length", "tall", "high", "height", "apart",
+		"between", "hands", "across", "deep", "thick" };
+	for (const char *w : words) {
+		if (clean == w) {
+			return true;
+		}
+	}
+	return false;
+}
+
 // Reads a 16-bit PCM WAV file into mono floats.
 bool load_wav_mono(const String &path, std::vector<float> &out, double &rate, String &error) {
 	PackedByteArray bytes = FileAccess::get_file_as_bytes(path);
@@ -465,7 +484,31 @@ void Wordspace::on_transcript(const wordspace::Transcript &p_t) {
 		}
 		pointing.push_back(entry);
 	}
-	send_with_context(text, pointing);
+	// Both hands at each size word, so "a table the width of my hands" can use the
+	// distance between them.
+	json hands = json::array();
+	if (xr_active) {
+		for (int i = 0; i < (int)p_t.words.size(); i++) {
+			if (!is_size_word(p_t.words[i].text)) {
+				continue;
+			}
+			int64_t t = (int64_t)talk_start_usec + (int64_t)(p_t.words[i].t0 * 1e6) - REACTION_USEC;
+			const PoseSample *s = pose_at((uint64_t)std::max<int64_t>(0, t));
+			if (!s) {
+				continue;
+			}
+			Vector3 l = s->left.origin, r = s->right.origin, d = r - l;
+			hands.push_back({ { "word", p_t.words[i].text },
+					{ "word_index", i },
+					{ "left", vjson(l) },
+					{ "right", vjson(r) },
+					{ "distance", d.length() },
+					{ "horizontal", Vector2(d.x, d.z).length() },
+					{ "vertical", std::abs(d.y) },
+					{ "midpoint", vjson((l + r) * 0.5) } });
+		}
+	}
+	send_with_context(text, pointing, hands);
 }
 
 void Wordspace::clear_ghosts() {

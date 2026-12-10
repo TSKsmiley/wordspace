@@ -84,7 +84,7 @@ private:
 		Vector3 normal;
 		String object_id;
 	};
-	void send_with_context(const String &p_text, const nlohmann::json &p_pointing);
+	void send_with_context(const String &p_text, const nlohmann::json &p_pointing, const nlohmann::json &p_hands = nlohmann::json::array());
 	void setup_voice();
 	void record_pose();
 	void update_voice(double p_delta);

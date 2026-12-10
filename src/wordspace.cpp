@@ -53,6 +53,10 @@ const char *SYSTEM_PROMPT =
 		"like 'there' or 'this', each with the hit point, surface normal and object id if the ray hit something "
 		"(hit is null if it hit nothing; then use a point about 2 m along the ray). An entry with \"gesture\": false means "
 		"the user said the word without holding a hand out, so it is probably not pointing (\"this doesn't look right\"). `head` is the user's head pose. "
+		"`hands` (when present) gives both hand positions at size words like 'wide', 'big', 'long', 'tall', 'between', 'hands': "
+		"with the distance between the hands (also split into horizontal and vertical) and their midpoint. When the user "
+		"shows a size with their hands (\"a table the width of my hands\", \"about this big\", \"this tall\"), use that "
+		"distance as the size (the hand positions are controller tips, so the gap is roughly what they mean). "
 		"Units are metres, Y is up. When you place an object on a surface, offset it by half its size along the hit "
 		"normal so it rests on the surface. The text comes from speech recognition and can contain mishearings: "
 		"read it as the closest sensible command for this world (for example \"move this air\" after pointing means "
@@ -627,12 +631,15 @@ void Wordspace::log_event(const String &p_type, const Dictionary &p_data) {
 	world_tools.log(to_std(p_type), wordspace::variant_to_json(p_data, 1));
 }
 
-void Wordspace::send_with_context(const String &p_text, const json &p_pointing) {
+void Wordspace::send_with_context(const String &p_text, const json &p_pointing, const json &p_hands) {
 	Transform3D head = camera->get_global_transform();
 	json context = {
 		{ "pointing", p_pointing },
 		{ "head", { { "position", vec_json(head.origin) }, { "forward", vec_json(-head.basis.get_column(2)) } } },
 	};
+	if (!p_hands.empty()) {
+		context["hands"] = p_hands;
+	}
 	json behavior_events = behaviors.take_unseen_events();
 	if (!behavior_events.empty()) {
 		context["behavior_events"] = behavior_events;
