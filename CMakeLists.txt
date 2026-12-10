@@ -39,7 +39,10 @@ add_library(wordspace SHARED
     src/mcp_server.cpp
     src/claude_session.cpp
     src/speech.cpp
-    src/voice.cpp)
+    src/voice.cpp
+    src/json_util.cpp
+    src/world_tools.cpp
+    src/model_import.cpp)
 
 target_link_libraries(wordspace PRIVATE godot-cpp httplib::httplib nlohmann_json::nlohmann_json whisper)
 

@@ -328,7 +328,7 @@ Wordspace::PointingRay Wordspace::cast_ray(const String &p_source, const Transfo
 		r.point = hit["position"];
 		r.normal = hit["normal"];
 		Node *n = Object::cast_to<Node>((Object *)hit["collider"]);
-		r.object_id = n ? String(n->get_name()) : String();
+		r.object_id = world_tools.object_id_for(n); // the top-level object, even when a part was hit
 	}
 	return r;
 }

@@ -99,6 +99,10 @@ void McpServer::stop() {
 		job->promise.set_value({ json{ { "error", "server stopped" } }, true });
 	}
 	jobs.clear();
+	for (auto &d : deferred) {
+		d.second->promise.set_value({ json{ { "error", "server stopped" } }, true });
+	}
+	deferred.clear();
 }
 
 json McpServer::handle_rpc(const json &req, bool &is_notification) {
@@ -123,7 +127,7 @@ json McpServer::handle_rpc(const json &req, bool &is_notification) {
 				{ "protocolVersion", params.value("protocolVersion", DEFAULT_PROTOCOL_VERSION) },
 				{ "capabilities", { { "tools", json::object() } } },
 				{ "serverInfo", { { "name", "wordspace" }, { "version", "0.1.0" } } },
-				{ "instructions", "Tools for seeing and changing the Wordspace VR world. Units are metres, Y is up." },
+				{ "instructions", get_instructions() },
 		});
 	}
 	if (method == "ping") {
@@ -137,9 +141,13 @@ json McpServer::handle_rpc(const json &req, bool &is_notification) {
 		const std::string name = params.value("name", "");
 		const json args = params.value("arguments", json::object());
 		ToolResult r = call_on_main_thread(name, args);
-		const std::string text = r.value.is_string() ? r.value.get<std::string>() : r.value.dump();
+		json content = r.content;
+		if (!content.is_array()) {
+			const std::string text = r.value.is_string() ? r.value.get<std::string>() : r.value.dump();
+			content = json::array({ { { "type", "text" }, { "text", text } } });
+		}
 		return ok({
-				{ "content", json::array({ { { "type", "text" }, { "text", text } } }) },
+				{ "content", content },
 				{ "isError", r.is_error },
 		});
 	}
@@ -155,7 +163,8 @@ ToolResult McpServer::call_on_main_thread(const std::string &name, const json &a
 		std::lock_guard<std::mutex> lock(jobs_mutex);
 		jobs.push_back(job);
 	}
-	if (fut.wait_for(std::chrono::seconds(10)) != std::future_status::ready) {
+	if (fut.wait_for(std::chrono::seconds(10)) != std::future_status::ready &&
+			(!job->deferred.load() || fut.wait_for(std::chrono::seconds(170)) != std::future_status::ready)) {
 		return { json{ { "error", "timed out waiting for the game's main thread" } }, true };
 	}
 	return fut.get();
@@ -174,8 +183,33 @@ void McpServer::drain(const std::function<ToolResult(const std::string &, const 
 		} catch (const std::exception &e) {
 			r = { json{ { "error", e.what() } }, true };
 		}
+		if (r.defer_token != 0) {
+			job->deferred.store(true);
+			deferred[r.defer_token] = job;
+			continue;
+		}
 		job->promise.set_value(std::move(r));
 	}
+}
+
+void McpServer::complete(uint64_t token, ToolResult result) {
+	auto it = deferred.find(token);
+	if (it == deferred.end()) {
+		return;
+	}
+	result.defer_token = 0;
+	it->second->promise.set_value(std::move(result));
+	deferred.erase(it);
+}
+
+void McpServer::set_instructions(const std::string &text) {
+	std::lock_guard<std::mutex> lock(tools_mutex);
+	instructions = text;
+}
+
+std::string McpServer::get_instructions() {
+	std::lock_guard<std::mutex> lock(tools_mutex);
+	return instructions;
 }
 
 } // namespace wordspace

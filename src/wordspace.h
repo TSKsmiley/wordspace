@@ -7,6 +7,7 @@
 #include "claude_session.h"
 #include "mcp_server.h"
 #include "speech.h"
+#include "world_tools.h"
 
 #include <deque>
 
@@ -40,6 +41,8 @@ public:
 
 	// Sends a spoken (for now typed) request to Claude, with pointing info from the given ray.
 	void send_request(const String &p_text, const Vector3 &p_ray_origin, const Vector3 &p_ray_dir, const String &p_hand);
+	// Adds an event to the log Claude reads with get_events (behaviors can call this).
+	void log_event(const String &p_type, const Dictionary &p_data);
 
 protected:
 	static void _bind_methods();
@@ -126,6 +129,7 @@ private:
 	Node3D *objects_root = nullptr;
 
 	wordspace::McpServer mcp;
+	wordspace::WorldTools world_tools;
 	wordspace::ClaudeSession claude;
 };
 
