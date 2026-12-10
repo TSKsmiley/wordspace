@@ -20,4 +20,4 @@ flock 9
 [ -e "$ROOT/game/override.cfg" ] && { echo "game/override.cfg exists; move it away first" >&2; exit 1; }
 printf '[editor]\nmovie_writer/mjpeg_quality=0.95\n\n[display]\nwindow/size/viewport_width=1920\nwindow/size/viewport_height=1080\n' > "$ROOT/game/override.cfg"
 trap 'rm -f "$ROOT/game/override.cfg"' EXIT
-"$GODOT" --path "$ROOT/game" --xr-mode off --write-movie "$OUT/run.avi" --fixed-fps 30 -- --flat --world=showcase --port=7990 --demo="$SCRIPT" 2>&1 | tee "$OUT/run.log"
+"$GODOT" --path "$ROOT/game" --xr-mode off --write-movie "$OUT/run.avi" --fixed-fps 30 -- --flat --world=showcase --fresh --no-lobby --port=7990 --demo="$SCRIPT" 2>&1 | tee "$OUT/run.log"

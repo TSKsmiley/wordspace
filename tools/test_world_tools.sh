@@ -59,14 +59,40 @@ if curl -s -o /dev/null "localhost:$PORT/mcp"; then
 	echo "Port $PORT is already in use; close the running Wordspace first." >&2
 	exit 1
 fi
-setsid "${RUN[@]}" --path game --xr-mode off -- --flat --claude=/bin/false --say="put a lamp there" >"$OUT/godot.log" 2>&1 &
-APP=$!
-trap 'kill -- -$APP 2>/dev/null; [ -n "$MOCK" ] && kill -- -$MOCK 2>/dev/null' EXIT
-
-for _ in $(seq 60); do
-	curl -s -o /dev/null "localhost:$PORT/mcp" -d '{"jsonrpc":"2.0","id":0,"method":"ping"}' && break
+# Own user data folder, so saves and the autosave of earlier runs don't leak in.
+export XDG_DATA_HOME="$OUT/userdata"
+rm -rf "$XDG_DATA_HOME"
+WORLD="$XDG_DATA_HOME/godot/app_userdata/Wordspace/worlds/default"
+APP=""
+start_app() { # extra app args
+	setsid "${RUN[@]}" --path game --xr-mode off -- --flat --claude=/bin/false "$@" >>"$OUT/godot.log" 2>&1 &
+	APP=$!
+	# Ready when a tool call gets through the main thread (first frames can be slow
+	# while shaders compile into an empty cache).
+	for _ in $(seq 90); do
+		curl -s -m 15 "localhost:$PORT/mcp" -d '{"jsonrpc":"2.0","id":0,"method":"tools/call","params":{"name":"get_events","arguments":{"limit":1}}}' |
+			jq -e '.result.isError == false' >/dev/null 2>&1 && return
+		sleep 0.5
+	done
+}
+stop_app() { # asks Godot to quit (it autosaves on the way out), waits for it
+	# Signal Godot itself, not the xvfb-run wrapper (that would take the display away mid-save).
+	local exe pid
+	exe=$(readlink -f "$(command -v "$GODOT")")
+	for pid in $(pgrep -f -- "--path game --xr-mode off"); do
+		[ "$(readlink -f /proc/"$pid"/exe 2>/dev/null)" = "$exe" ] && kill -TERM "$pid"
+	done
+	for _ in $(seq 60); do
+		kill -0 "$APP" 2>/dev/null || break
+		sleep 0.25
+	done
+	kill -- -"$APP" 2>/dev/null
+	for pid in $(pgrep -f -- "--path game --xr-mode off"); do kill -9 "$pid" 2>/dev/null; done
 	sleep 0.5
-done
+}
+trap 'kill -- -$APP 2>/dev/null; [ -n "$MOCK" ] && kill -- -$MOCK 2>/dev/null' EXIT
+: >"$OUT/godot.log"
+start_app --say="put a lamp there"
 
 PASS=0
 FAIL=0
@@ -147,5 +173,42 @@ else
 fi
 check "delete" delete_node '{"path":"wedge"}' '.isError == false'
 
+# --- save and load ----------------------------------------------------------
+mkdir -p "$WORLD/behaviors"
+printf 'extends Behavior\nfunc _tick(delta):\n\ttarget.rotate_y(delta * params.get("speed", 1.0))\n' >"$WORLD/behaviors/spin.gd"
+check "attach a behavior to save" attach_behavior '{"object_id":"lamp","script":"behaviors/spin.gd","params":{"speed":2.5}}' '.isError == false'
+check "sky change is part of the world" set_properties '{"path":"DirectionalLight3D","properties":{"light_color":"#ff8844"}}' '.isError == false'
+check "save the world by name" save_world '{"name":"Living Room"}' '.isError == false and .value.behaviors == 1'
+check "save again without a name uses the current one" save_world '{}' '.isError == false and .value.name == "Living Room"'
+check "new world is empty" new_world '{}' '.isError == false'
+check "after new_world: no objects" list_objects '{}' '.value | length == 0'
+check "after new_world: default sun colour" inspect '{"path":"DirectionalLight3D","properties":["light_color"]}' '.value.properties.light_color == "#ffffff"'
+check "list worlds" list_worlds '{}' '([.value.worlds[].name] | index("Living Room") != null) and ([.value.worlds[].name] | index("before new") != null)'
+check "load by a loose name" load_world '{"name":"living room"}' '.isError == false and .value.behaviors_attached == 1 and .value.loaded == "Living Room"'
+check "loaded objects are back" list_objects '{}' '[.value[].id] | (index("lamp") != null and index("pyramid") == null)'
+check "loaded model kept its mesh" inspect '{"path":"duck"}' '.isError == false and .value.world_bounds != null'
+check "loaded sun colour" inspect '{"path":"DirectionalLight3D","properties":["light_color"]}' '.value.properties.light_color == "#ff8844"'
+check "loaded behavior runs with its params" list_behaviors '{}' '[.value.behaviors[]? // .value[]? | tostring] | join(" ") | test("2.5")'
+check "unknown world fails cleanly" load_world '{"name":"kitchen"}' '.isError == true'
+call delete_node '{"path":"crate"}' >/dev/null
+stop_app
+check_file() { if [ -f "$1" ]; then PASS=$((PASS + 1)); echo "ok   $2"; else FAIL=$((FAIL + 1)); echo "FAIL $2"; fi; }
+check_file "$XDG_DATA_HOME/godot/app_userdata/Wordspace/saves/_autosave/objects.scn" "autosaved on exit"
+start_app
+sleep 1
+check "restored the last session on launch" list_worlds '{}' '.value.current_world == "Living Room"'
+check "restored objects, minus the one deleted before quitting" list_objects '{}' '[.value[].id] | (index("lamp") != null and index("crate") == null)'
+check "restored behaviors" list_behaviors '{}' '[.. | strings] | index("behaviors/spin.gd") != null'
+stop_app
+start_app --fresh
+check "--fresh starts empty" list_objects '{}' '.value | length == 0'
+stop_app
+if jq -e '.objects > 0' "$XDG_DATA_HOME/godot/app_userdata/Wordspace/saves/_autosave/meta.json" >/dev/null; then
+	PASS=$((PASS + 1)); echo "ok   quitting an untouched --fresh world keeps the last session"
+else
+	FAIL=$((FAIL + 1)); echo "FAIL quitting an untouched --fresh world keeps the last session"
+fi
+
+stop_app
 echo "$PASS passed, $FAIL failed. Log and screenshots: $OUT"
 [ "$FAIL" = 0 ]

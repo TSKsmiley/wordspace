@@ -16,6 +16,9 @@
 #include <set>
 
 #include <godot_cpp/classes/dir_access.hpp>
+#include <godot_cpp/classes/directional_light3d.hpp>
+#include <godot_cpp/classes/environment.hpp>
+#include <godot_cpp/classes/world_environment.hpp>
 #include <godot_cpp/classes/input.hpp>
 #include <godot_cpp/classes/physics_direct_space_state3d.hpp>
 #include <godot_cpp/classes/physics_ray_query_parameters3d.hpp>
@@ -1124,10 +1127,70 @@ ToolResult BehaviorHost::tool_test_input(const json &p_args) {
 // ---------------------------------------------------------------------------
 // Undo
 
+// Node::duplicate() shares resources, so a material or environment edited in place
+// would change the snapshot too. Copy the small ones; keep textures, imported
+// meshes, sounds and scripts shared (they are big and tools replace, not edit, them).
+static Ref<Resource> copy_resource(const Ref<Resource> &p_res, int p_depth);
+
+static void copy_object_resources(Object *p_obj, int p_depth) {
+	if (p_depth > 4) {
+		return;
+	}
+	TypedArray<Dictionary> props = p_obj->get_property_list();
+	for (int i = 0; i < props.size(); i++) {
+		Dictionary d = props[i];
+		if (int(d["type"]) != Variant::OBJECT || !(int(d["usage"]) & PROPERTY_USAGE_STORAGE)) {
+			continue;
+		}
+		StringName name = d["name"];
+		Ref<Resource> r = p_obj->get(name);
+		if (r.is_valid()) {
+			Ref<Resource> c = copy_resource(r, p_depth + 1);
+			if (c != r) {
+				p_obj->set(name, c);
+			}
+		}
+	}
+}
+
+static Ref<Resource> copy_resource(const Ref<Resource> &p_res, int p_depth) {
+	static const char *shared[] = { "Texture", "ArrayMesh", "ImporterMesh", "AudioStream", "Script", "PackedScene", "Image", "Font", "Animation", "AnimationLibrary", "Skin" };
+	for (const char *cls : shared) {
+		if (p_res->is_class(cls)) {
+			return p_res;
+		}
+	}
+	Ref<Resource> c = p_res->duplicate(false);
+	if (c.is_valid()) {
+		copy_object_resources(c.ptr(), p_depth);
+	}
+	return c.is_valid() ? c : p_res;
+}
+
+static void copy_tree_resources(Node *p_node) {
+	copy_object_resources(p_node, 0);
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		copy_tree_resources(p_node->get_child(i));
+	}
+}
+
 BehaviorHost::Snapshot BehaviorHost::capture() {
 	Snapshot s;
 	s.objects = links.objects_root ? links.objects_root->duplicate() : nullptr;
 	s.world = world_root ? world_root->duplicate() : nullptr;
+	// Scenery (sky, sun, floor and anything else made at the top level) is part of the world too.
+	for (int i = 0; links.root && i < links.root->get_child_count(); i++) {
+		Node *c = links.root->get_child(i);
+		if (c->has_meta("wordspace_scenery")) {
+			Node *copy = c->duplicate();
+			copy->set_meta("wordspace_scenery", true);
+			copy_tree_resources(copy);
+			s.scenery.push_back({ i, copy });
+		}
+	}
+	if (s.objects) {
+		copy_tree_resources(s.objects);
+	}
 	s.files = read_behavior_files();
 	// Behaviors come back fresh: drop what they spawned and their script state, since
 	// _ready() runs again on restore and would otherwise spawn everything twice.
@@ -1165,7 +1228,45 @@ void BehaviorHost::free_snapshot(Snapshot &p_s) {
 		memdelete(p_s.world);
 		p_s.world = nullptr;
 	}
+	for (auto &sc : p_s.scenery) {
+		memdelete(sc.second);
+	}
+	p_s.scenery.clear();
 	p_s.files.clear();
+}
+
+// Copies saved storage properties onto a live scenery node (and its Environment), leaving
+// out the ones the graphics settings own.
+static bool graphics_owned(const String &p_name) {
+	static const char *prefixes[] = { "sdfgi_", "ssao_", "ssil_", "ssr_", "glow_", "volumetric_fog_", "tonemap_", "shadow_" };
+	for (const char *p : prefixes) {
+		if (p_name.begins_with(p)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void copy_storage_properties(Object *p_from, Object *p_to, bool p_skip_environment) {
+	TypedArray<Dictionary> props = p_from->get_property_list();
+	for (int i = 0; i < props.size(); i++) {
+		Dictionary d = props[i];
+		String name = d["name"];
+		if (!(int(d["usage"]) & PROPERTY_USAGE_STORAGE) || graphics_owned(name) || name == "script" || name == "name" ||
+				(p_skip_environment && name == "environment")) {
+			continue;
+		}
+		p_to->set(name, p_from->get(name));
+	}
+}
+
+void BehaviorHost::copy_scenery_properties(Node *p_saved, Node *p_live) {
+	copy_storage_properties(p_saved, p_live, true);
+	WorldEnvironment *we_saved = Object::cast_to<WorldEnvironment>(p_saved);
+	WorldEnvironment *we_live = Object::cast_to<WorldEnvironment>(p_live);
+	if (we_saved && we_live && we_saved->get_environment().is_valid() && we_live->get_environment().is_valid()) {
+		copy_storage_properties(we_saved->get_environment().ptr(), we_live->get_environment().ptr(), false);
+	}
 }
 
 void BehaviorHost::restore(Snapshot &p_s) {
@@ -1186,6 +1287,51 @@ void BehaviorHost::restore(Snapshot &p_s) {
 	};
 	swap_children(links.objects_root, p_s.objects);
 	swap_children(world_root, p_s.world);
+
+	// Scenery: drop what is there now (including anything made since), put the saved nodes back in place.
+	// The WorldEnvironment (and its Environment) and the sun stay: graphics settings hold pointers to
+	// them, so the saved properties are copied into the live ones instead.
+	if (links.root) {
+		auto keep_live = [](Node *n) {
+			return Object::cast_to<WorldEnvironment>(n) || Object::cast_to<DirectionalLight3D>(n);
+		};
+		std::map<String, Node *> live_kept;
+		for (int i = links.root->get_child_count() - 1; i >= 0; i--) {
+			Node *c = links.root->get_child(i);
+			if (!c->has_meta("wordspace_scenery")) {
+				continue;
+			}
+			if (keep_live(c)) {
+				live_kept[c->get_name()] = c;
+			} else {
+				links.root->remove_child(c);
+				c->queue_free();
+			}
+		}
+		for (auto &sc : p_s.scenery) {
+			Node *saved = sc.second;
+			auto it = live_kept.find(saved->get_name());
+			if (it != live_kept.end() && it->second->get_class() == saved->get_class()) {
+				copy_scenery_properties(saved, it->second);
+				live_kept.erase(it);
+				continue; // the snapshot copy is freed with the snapshot
+			}
+			links.root->add_child(saved);
+			links.root->move_child(saved, MIN(sc.first, links.root->get_child_count() - 1));
+			sc.second = nullptr;
+		}
+		// A kept node that wasn't in the snapshot was made since: remove it.
+		for (auto &kv : live_kept) {
+			links.root->remove_child(kv.second);
+			kv.second->queue_free();
+		}
+		for (auto &sc : p_s.scenery) {
+			if (sc.second) {
+				memdelete(sc.second);
+			}
+		}
+		p_s.scenery.clear();
+	}
 
 	// Files: put back the saved versions, remove files made since.
 	std::map<std::string, std::string> now = read_behavior_files();

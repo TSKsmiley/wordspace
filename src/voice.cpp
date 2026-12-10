@@ -352,8 +352,11 @@ void Wordspace::update_demo(double p_delta) {
 		demo_release_at = -1.0;
 		enter(false);
 	}
-	bool busy = demo_release_at >= 0.0 || talking || finish_at >= 0.0 || !inject_audio.empty() || speech.is_busy() || turns_pending > 0 ||
-			!queued_requests.empty() || voice_speaking || voice.has_audio();
+	if (demo_reply_at >= 0.0 && (voice_speaking || !voice || uptime - demo_reply_at > 8.0)) {
+		demo_reply_at = -1.0; // the reply is being spoken (or never will be)
+	}
+	bool busy = demo_release_at >= 0.0 || demo_reply_at >= 0.0 || talking || finish_at >= 0.0 || !inject_audio.empty() ||
+			speech.is_busy() || turns_pending > 0 || !queued_requests.empty() || voice_speaking;
 	if (busy) {
 		demo_idle_since = -1.0;
 		return;
@@ -472,7 +475,9 @@ void Wordspace::talk_begin() {
 	}
 	talking = true;
 	finish_at = -1.0;
-	voice.interrupt(); // stop talking over the user
+	if (voice) {
+		voice->interrupt(); // stop talking over the user
+	}
 	{
 		// Bias recognition towards the names of things in the world ("the rug", "the TV").
 		std::string names;

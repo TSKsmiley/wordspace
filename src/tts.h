@@ -11,26 +11,41 @@
 #include <thread>
 #include <vector>
 
+#include <condition_variable>
+#include <deque>
+
 namespace wordspace {
 
-class PiperVoice {
+// A voice: text in, 16-bit mono PCM out, never blocking the caller.
+class Voice {
 public:
-	~PiperVoice();
+	virtual ~Voice() = default;
+	virtual void stop() = 0;
+	virtual int sample_rate() const = 0;
+	// Queues text to be spoken. Sentences are split so speech starts sooner.
+	virtual void say(const std::string &text) = 0;
+	// Stops talking now and drops anything not yet spoken.
+	virtual void interrupt() = 0;
+	// Moves up to max_samples of ready audio into out (as -1..1 floats).
+	virtual size_t take(std::vector<float> &out, size_t max_samples) = 0;
+	virtual std::string describe() const = 0;
+};
+
+// "Performance voice": piper, a light neural voice that runs on the CPU.
+class PiperVoice : public Voice {
+public:
+	~PiperVoice() override;
 
 	// Starts piper. Returns false (with a reason) if it or the voice is missing.
 	bool start(const std::string &piper, const std::string &model, std::string &error);
-	void stop();
+	void stop() override;
 	bool is_running() const { return running.load(); }
-	int sample_rate() const { return rate; }
-
-	// Queues text to be spoken. Sentences are split so speech starts sooner.
-	void say(const std::string &text);
-	// Stops talking now: drops queued audio and restarts piper so any sentence it
-	// is still working on is dropped too.
-	void interrupt();
-	// Moves up to max_samples of ready audio into out (as -1..1 floats).
-	size_t take(std::vector<float> &out, size_t max_samples);
-	bool has_audio();
+	int sample_rate() const override { return rate; }
+	void say(const std::string &text) override;
+	// Also restarts piper, so a sentence it is still working on is dropped too.
+	void interrupt() override;
+	size_t take(std::vector<float> &out, size_t max_samples) override;
+	std::string describe() const override { return "piper " + model_path; }
 
 private:
 	bool spawn(std::string &error);

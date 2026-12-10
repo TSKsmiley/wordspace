@@ -8,7 +8,7 @@ Target hardware is the Valve Steam Frame (standalone, SteamOS on arm64). During 
 
 [![Wordspace in action: a sofa, a TV with a power button, a spinning sofa and a sunset, all made by talking](docs/media/showcase-preview.webp)](docs/media/showcase.mp4)
 
-*Above at double speed. [Watch the full video with sound (MP4, 80 s)](docs/media/showcase.mp4): "put a sofa there", "put a TV over there", "move this over there", a power button that switches the TV, "make this one spin slowly" (Claude writes a behavior script) and "now make it sunset". It is a real Claude Code session in flatscreen mode with a synthetic voice, nothing staged; only the waits while Claude works and the pauses between lines are fast-forwarded. How it was made: [Recording a demo](#recording-a-demo).*
+*Above at double speed. [Watch the full video with sound (MP4, 89 s)](docs/media/showcase.mp4): "put a sofa there", "put a TV over there", "move this over there", a power button that switches the TV, "make this one spin slowly" (Claude writes a behavior script) and "now make it sunset". It is a real Claude Code session in flatscreen mode with a synthetic voice, nothing staged; only the waits while Claude works and the pauses between lines are fast-forwarded. How it was made: [Recording a demo](#recording-a-demo).*
 
 ## How it works
 
@@ -59,9 +59,10 @@ tools/edit_demo.py demo/showcase.txt /tmp/take           # showcase.mp4 + showca
   ```sh
   python -m venv ~/.local/share/wordspace-piper/venv
   ~/.local/share/wordspace-piper/venv/bin/pip install piper-tts
-  cd ~/.local/share/wordspace-piper && venv/bin/python -m piper_tts.download_voices en_US-lessac-medium
+  cd ~/.local/share/wordspace-piper && venv/bin/python -m piper_tts.download_voices en_US-ryan-high en_US-libritts_r-medium
   ```
-- Flags: `--mute` (no voice), `--piper=PATH`, `--voice=MODEL.onnx`. Without piper the app still runs, just silently.
+- Two voices, both piper so they also run on the Frame: the **good voice** (a high-quality model, default `en_US-ryan-high`) on a PC and the **performance voice** (default `en_US-libritts_r-medium`) on the Frame. Say "good voice" / "performance voice", or "change your voice"; "performance mode" also switches to the performance voice.
+- Flags: `--mute` (no voice), `--piper=PATH`, `--good-voice=NAME`, `--voice=NAME` (performance), `--voice-quality=good|performance`. Without piper the app still runs, just silently.
 
 ## Milestone 2: live behaviors
 

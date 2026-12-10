@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Makes the spoken clips for demo/showcase.txt with piper (a male voice, so it is
+# Makes the spoken clips for demo/showcase.txt with piper (not the voice Claude replies in, so it is
 # easy to tell from Claude's replies). Each clip gets 0.5 s of silence first.
 set -euo pipefail
 cd "$(dirname "$0")/clips"
 P="${PIPER_HOME:-$HOME/.local/share/wordspace-piper}"
-VOICE="$P/en_US-ryan-high.onnx" # venv/bin/python -m piper_tts.download_voices en_US-ryan-high
+VOICE="$P/en_US-lessac-high.onnx" # venv/bin/python -m piper_tts.download_voices en_US-lessac-high
 speak() { echo "$1" | "$P/venv/bin/piper" -m "$VOICE" --length-scale 1.1 -f "$2" 2>/dev/null; }
 clip() {
   speak "$2" raw.wav
