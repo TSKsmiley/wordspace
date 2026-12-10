@@ -146,7 +146,8 @@ json WorldTools::definitions() {
 														{ "look_at", vec_prop("Point the camera looks at (custom), or overrides the direction for other viewpoints.") },
 														{ "fov", num_prop("Vertical field of view in degrees. Default 75.") },
 														{ "width", num_prop("Pixels, max 1280. Default 768.") },
-														{ "height", num_prop("Pixels, max 1280. Default 512.") } }) } },
+														{ "height", num_prop("Pixels, max 1280. Default 512.") },
+														{ "include_hud", bool_prop("Also show the user's status and wrist panels. Default false.") } }) } },
 			{ { "name", "import_model" },
 					{ "description", "Bring any 3D model into the world: glTF/GLB (with materials, textures, animations) or OBJ (with MTL colours/textures), from a URL, a file path, or text you write yourself (OBJ text, or glTF JSON with embedded data: URIs). It is scaled and placed for you, and gets colliders so the user can point at it. Downloads are saved under models/ in the world folder so you can reuse them by path." },
 					{ "inputSchema", obj_schema({ { "url", str_prop("http(s) URL of a .glb, .gltf (self-contained) or .obj file.") },
@@ -1048,7 +1049,8 @@ ToolResult WorldTools::capture_view(const json &a) {
 	cam->set_fov(fov);
 	cam->set_near(0.05);
 	cam->set_far(200.0);
-	cam->set_cull_mask(0xFFFFF & ~HUD_LAYER);
+	// The status/wrist panels are left out unless asked for (e.g. to check them in tests).
+	cam->set_cull_mask(a.value("include_hud", false) ? 0xFFFFF : (0xFFFFF & ~HUD_LAYER));
 	vp->add_child(cam);
 	s.root->add_child(vp);
 	cam->set_global_transform(t);

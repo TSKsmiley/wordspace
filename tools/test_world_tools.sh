@@ -101,6 +101,7 @@ check "event log has the speech and the look" get_events '{}' \
 if [ "$RENDER" = 1 ]; then
 	check "screenshot from the user's eyes" capture_view '{}' '.isError == false and .images == 1'
 	shot user '{}'
+	shot user_hud '{"include_hud":true}'
 	shot overview '{"from":"custom","position":[2.5,2.2,0.5],"look_at":[0,0.7,-2]}'
 else
 	check "screenshot fails cleanly without rendering" capture_view '{}' '.isError == true'
