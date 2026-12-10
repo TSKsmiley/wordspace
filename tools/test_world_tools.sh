@@ -229,7 +229,7 @@ check "after new_world: default sun colour" inspect '{"path":"Sun","properties":
 check "list worlds" list_worlds '{}' '([.value.worlds[].name] | index("Living Room") != null) and ([.value.worlds[].name] | index("before new") != null)'
 check "load by a loose name" load_world '{"name":"living room"}' '.isError == false and .value.behaviors_attached == 1 and .value.loaded == "Living Room"'
 check "loaded objects are back" list_objects '{}' '[.value[].id] | (index("lamp") != null and index("pyramid") == null)'
-check "loaded model kept its mesh" inspect '{"path":"duck"}' '.isError == false and .value.world_bounds != null'
+[ "${SKIP_NET:-0}" != 1 ] && check "loaded model kept its mesh" inspect '{"path":"duck"}' '.isError == false and .value.world_bounds != null'
 check "loaded floor" set_environment '{}' '.value.floor.size == 60'
 check "loaded sun colour" inspect '{"path":"Sun","properties":["light_color"]}' '.value.properties.light_color == "#ff8844"'
 check "loaded behavior runs with its params" list_behaviors '{}' '[.value.behaviors[]? // .value[]? | tostring] | join(" ") | test("2.5")'
