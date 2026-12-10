@@ -36,6 +36,7 @@ namespace {
 const uint64_t POSE_HISTORY_USEC = 15'000'000;
 const int64_t REACTION_USEC = 150'000; // people point a little before the word
 const double LIVE_PASS_SECONDS = 0.5;
+const float POINTING_REACH_M = 0.25f; // hand at least this far in front of the head to count as pointing
 const double RELEASE_TAIL_SECONDS = 0.3; // people let go of the button as the last word ends
 
 std::string to_std_v(const String &s) {
@@ -370,6 +371,7 @@ void Wordspace::on_transcript(const wordspace::Transcript &p_t) {
 		bool has_alt = false;
 		PointingRay alt;
 		double confidence = 1.0;
+		bool gesture = true; // a hand was actually held out when the word was said
 	};
 	std::vector<Found> found;
 
@@ -406,17 +408,29 @@ void Wordspace::on_transcript(const wordspace::Transcript &p_t) {
 			f.alt = cast_ray(right_points ? "left_hand" : "right_hand", right_points ? s->left : s->right);
 			f.has_alt = true;
 			f.confidence = std::clamp(0.5 + std::abs(r - l) * 2.0, 0.5, 1.0);
+			// "this doesn't look like a sofa" uses "this" without pointing. Count it as
+			// pointing only if the hand is held out in front of the head.
+			const Transform3D &hand = right_points ? s->right : s->left;
+			// Measured on the floor plane, so looking down at a hand resting by your side
+			// does not count as reaching out.
+			Vector3 flat_fwd = Vector3(head_fwd.x, 0, head_fwd.z).normalized();
+			Vector3 offset = hand.origin - s->head.origin;
+			f.gesture = flat_fwd.dot(Vector3(offset.x, 0, offset.z)) > POINTING_REACH_M;
 		}
 		found.push_back(f);
 	}
 
 	clear_ghosts();
+	int gestures = 0;
 	for (const Found &f : found) {
-		add_ghost(f.ray, String(f.word.c_str()));
+		if (f.gesture) {
+			add_ghost(f.ray, String(f.word.c_str()));
+			gestures++;
+		}
 	}
 
 	String text = String::utf8(p_t.text.c_str());
-	UtilityFunctions::print(vformat("[voice] %s pass in %.2f s: \"%s\" (%d pointing words)", p_t.is_final ? "final" : "live", p_t.seconds, text, (int)found.size()));
+	UtilityFunctions::print(vformat("[voice] %s pass in %.2f s: \"%s\" (%d pointing words, %d with a gesture)", p_t.is_final ? "final" : "live", p_t.seconds, text, (int)found.size(), gestures));
 	if (!p_t.is_final) {
 		set_status("\"" + text + "\"");
 		return;
@@ -433,6 +447,7 @@ void Wordspace::on_transcript(const wordspace::Transcript &p_t) {
 		entry["word_index"] = f.index;
 		entry["t_ms"] = (int)(f.t0 * 1000.0);
 		entry["confidence"] = f.confidence;
+		entry["gesture"] = f.gesture;
 		if (f.has_alt) {
 			entry["other_hand"] = pointing_json(f.alt);
 		}
