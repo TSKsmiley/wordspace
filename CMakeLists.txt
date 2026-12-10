@@ -57,6 +57,7 @@ add_library(wordspace SHARED
     src/claude_session.cpp
     src/speech.cpp
     src/tts.cpp
+    src/graphics.cpp
     src/voice.cpp
     src/behavior.cpp
     src/behavior_host.cpp
@@ -66,6 +67,7 @@ add_library(wordspace SHARED
     src/json_util.cpp
     src/world_tools.cpp
     src/world_tools_models.cpp
+    src/world_save.cpp
     src/model_import.cpp
     src/room_tools.cpp
     src/lobby.cpp

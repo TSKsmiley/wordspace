@@ -14,6 +14,7 @@
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/sub_viewport.hpp>
 
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -35,9 +36,26 @@ public:
 		McpServer *mcp = nullptr;
 		bool hands_tracked = false; // false in flatscreen: hands don't move, skip hand events
 		godot::String world_dir; // absolute; relative model paths and downloads live here
+		godot::String saves_dir; // absolute; named world saves (world_save.cpp)
+		// Runs another tool the normal way (used to re-attach behaviors on load).
+		std::function<ToolResult(const std::string &, const nlohmann::json &)> run_tool;
+		bool restore_last = true; // load the autosave on launch
 	};
 
-	void setup(const Setup &p_setup) { s = p_setup; }
+	void setup(const Setup &p_setup);
+	~WorldTools();
+	// Saves the world for next launch if it changed. Call while the scene tree is still intact.
+	void on_exit();
+
+	// For a start screen (lobby): Setup.restore_last = false, then these.
+	bool has_autosave() const;
+	nlohmann::json autosave_info() const; // {world_name, saved_at, objects} or null
+	bool load_autosave(std::string &r_error);
+	void start_new_world(const std::string &p_name); // empty world with the default sky/sun/floor
+	// While off (e.g. the lobby is showing), nothing is autosaved or saved on exit.
+	void set_saving_enabled(bool p_enabled) { saving_enabled = p_enabled; }
+	// Writes the autosave now if the world changed (going back to the lobby).
+	bool save_autosave_now(std::string &r_error);
 
 	static nlohmann::json definitions();
 	static std::string instructions();
@@ -121,6 +139,28 @@ private:
 	nlohmann::json run_search(const nlohmann::json &a) const;
 	ToolResult import_library_model(const nlohmann::json &a);
 	godot::String library_dir(const std::string &p_id) const;
+	// World save/load (world_save.cpp)
+	ToolResult save_world(const nlohmann::json &a);
+	ToolResult load_world(const nlohmann::json &a);
+	ToolResult new_world(const nlohmann::json &a);
+	ToolResult list_worlds(const nlohmann::json &a);
+	bool write_save(const std::string &p_slug, const std::string &p_display, nlohmann::json &r_info, std::string &r_error);
+	bool read_save(const std::string &p_slug, nlohmann::json &r_info, std::string &r_error);
+	void clear_world(bool p_scenery);
+	std::vector<godot::Node *> scenery_nodes() const;
+	godot::Node *world_behaviors() const;
+	nlohmann::json collect_behaviors() const;
+	uint64_t world_signature() const;
+	std::string find_save(const std::string &p_name, std::string &r_error) const;
+	void autosave_tick(double p_delta);
+	std::string current_world; // display name of the loaded/saved world, "" = unnamed
+	std::vector<godot::Node *> blank_scenery; // copies of the starting sky/sun/floor, for new_world
+	bool restore_pending = false;
+	bool exited = false;
+	bool saving_enabled = true;
+	double autosave_timer = 0.0;
+	uint64_t saved_signature = 0;
+
 	ToolResult defer_download(const std::string &p_url, PendingImport::Kind p_kind, const nlohmann::json &a);
 	uint64_t next_token = 1;
 

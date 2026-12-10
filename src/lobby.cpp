@@ -8,6 +8,7 @@
 #include <godot_cpp/classes/box_shape3d.hpp>
 #include <godot_cpp/classes/collision_shape3d.hpp>
 #include <godot_cpp/classes/cylinder_mesh.hpp>
+#include <godot_cpp/classes/directional_light3d.hpp>
 #include <godot_cpp/classes/multi_mesh.hpp>
 #include <godot_cpp/classes/multi_mesh_instance3d.hpp>
 #include <godot_cpp/classes/omni_light3d.hpp>
@@ -218,7 +219,7 @@ MenuCard *MenuCards::add(Node3D *p_parent, const String &p_id, const String &p_t
 	c->face = add_mesh(body, "face", box(Vector3(w, h, 0.025)), c->face_mat);
 
 	// A thin neon frame, brighter along the top.
-	c->accent_mat = glow_material(p_color, 1.6);
+	c->accent_mat = glow_material(p_color, glow);
 	const double t = 0.008, z = 0.014;
 	add_mesh(body, "accent_top", box(Vector3(w, 0.03, 0.01)), c->accent_mat, Vector3(0, h / 2 - 0.015, z));
 	add_mesh(body, "frame_bottom", box(Vector3(w, t, 0.01)), c->accent_mat, Vector3(0, -h / 2 + t / 2, z));
@@ -279,7 +280,7 @@ void MenuCards::set_enabled(MenuCard *p_card, bool p_enabled) {
 	Color c = p_enabled ? p_card->color : Color(0.35, 0.37, 0.42);
 	p_card->accent_mat->set_albedo(c);
 	p_card->accent_mat->set_emission(c);
-	p_card->accent_mat->set_emission_energy_multiplier(p_enabled ? 1.6 : 0.3);
+	p_card->accent_mat->set_emission_energy_multiplier(p_enabled ? glow : 0.3);
 	p_card->title->set_modulate(p_enabled ? Color(0.95, 0.97, 1.0) : Color(0.5, 0.52, 0.58));
 	if (p_card->button) {
 		p_card->button->set_color(c);
@@ -323,7 +324,7 @@ String MenuCards::process(double p_delta) {
 		xf.basis.scale(Vector3(1, 1, 1) * (1.0 + 0.05 * c->hover));
 		c->body->set_transform(xf);
 		if (c->enabled) {
-			c->accent_mat->set_emission_energy_multiplier(1.6 + 2.4 * c->hover);
+			c->accent_mat->set_emission_energy_multiplier(glow * (1.0 + 1.5 * c->hover));
 			c->face_mat->set_emission_energy_multiplier(0.04 + 0.12 * c->hover);
 		}
 	}
@@ -367,11 +368,6 @@ bool Lobby::can_continue() const {
 	return session_world;
 }
 
-String Lobby::hint_text() const {
-	return links.xr ? String("Point and pull the trigger, or poke a button.\nOr hold B or Y and say \"continue\", \"new world\", \"tutorial\" or \"exit\".")
-					: String("Aim and click, or hold Space and say\n\"continue\", \"new world\", \"tutorial\" or \"exit\".");
-}
-
 void Lobby::show() {
 	if (root || busy) {
 		return;
@@ -392,24 +388,46 @@ void Lobby::set_world_visible(bool p_visible) {
 		links.objects->set_visible(p_visible);
 	}
 	if (p_visible) {
-		if (links.floor) links.floor->set_visible(floor_was_visible);
-		if (links.sun) links.sun->set_visible(sun_was_visible);
-		if (links.world_env && world_environment.is_valid()) {
-			links.world_env->set_environment(world_environment);
+		for (ObjectID id : hidden_scenery) {
+			if (Node3D *n = Object::cast_to<Node3D>(ObjectDB::get_instance(id))) {
+				n->set_visible(true);
+			}
 		}
+		hidden_scenery.clear();
+		if (WorldEnvironment *we = Object::cast_to<WorldEnvironment>(ObjectDB::get_instance(world_env_id))) {
+			if (we->get_environment() == lobby_environment) {
+				we->set_environment(world_environment);
+			}
+		}
+		world_env_id = ObjectID();
 		world_environment.unref();
-	} else {
-		if (links.floor) {
-			floor_was_visible = links.floor->is_visible();
-			links.floor->set_visible(false);
+		if (links.slots.set_saving) {
+			links.slots.set_saving(true);
 		}
-		if (links.sun) {
-			sun_was_visible = links.sun->is_visible();
-			links.sun->set_visible(false);
+		return;
+	}
+	if (links.slots.set_saving) {
+		links.slots.set_saving(false);
+	}
+	hidden_scenery.clear();
+	for (int i = 0; i < links.root->get_child_count(); i++) {
+		Node *c = links.root->get_child(i);
+		if (c == root || c == links.objects) {
+			continue;
 		}
-		if (links.world_env) {
-			world_environment = links.world_env->get_environment();
-			links.world_env->set_environment(lobby_environment);
+		if (WorldEnvironment *we = Object::cast_to<WorldEnvironment>(c)) {
+			if (world_env_id.is_null()) {
+				world_env_id = ObjectID(we->get_instance_id());
+				world_environment = we->get_environment();
+				we->set_environment(lobby_environment);
+			}
+			continue;
+		}
+		Node3D *n = Object::cast_to<Node3D>(c);
+		bool scenery = n && (Object::cast_to<DirectionalLight3D>(c) || String(c->get_name()) == "floor" || c->has_meta("wordspace_scenery"));
+		if (scenery && n->is_visible()) {
+			n->set_visible(false);
+			hidden_scenery.push_back(ObjectID(n->get_instance_id()));
 		}
 	}
 }
@@ -863,6 +881,8 @@ bool Lobby::choose(LobbyChoice p_choice, const String &p_name, std::string &r_er
 				session_world = true;
 				current_world = name.is_empty() ? String("your new world") : name;
 				if (tutorial) {
+					// The tutorial room is practice: never autosave it over your real last world.
+					if (links.slots.set_saving) links.slots.set_saving(false);
 					if (links.start_tutorial) links.start_tutorial("");
 				} else {
 					String hello = name.is_empty() ? String("Here's your new world.") : "Here's " + name + ".";

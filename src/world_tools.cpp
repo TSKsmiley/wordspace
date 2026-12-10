@@ -169,6 +169,18 @@ json WorldTools::definitions() {
 					{ "inputSchema", obj_schema({ { "query", str_prop("What you want, e.g. \"armchair\", \"potted plant\", \"wooden table\".") },
 														{ "limit", num_prop("Most results. Default 10.") } },
 										  json::array({ "query" })) } },
+			{ { "name", "save_world" },
+					{ "description", "Save the whole world (objects, models, materials, sky/sun/floor, behaviors with their scripts and params) under a name, e.g. when the user says \"save this as living room\". Without a name it saves over the current world's name. The world is also saved automatically on exit and restored on the next launch." },
+					{ "inputSchema", obj_schema({ { "name", str_prop("e.g. \"living room\".") } }) } },
+			{ { "name", "load_world" },
+					{ "description", "Replace the current world with a saved one (\"load living room\"). The current world is kept as \"before load\" first, so nothing is lost." },
+					{ "inputSchema", obj_schema({ { "name", str_prop("Saved world name; close spellings match.") } }, json::array({ "name" })) } },
+			{ { "name", "new_world" },
+					{ "description", "Start an empty world (default sky, sun and floor). The current world is kept as \"before new\" first." },
+					{ "inputSchema", obj_schema({ { "name", str_prop("Optional name for the new world.") } }) } },
+			{ { "name", "list_worlds" },
+					{ "description", "Saved worlds with when they were saved and how many objects they hold, and the current world's name." },
+					{ "inputSchema", obj_schema(json::object()) } },
 			{ { "name", "get_events" },
 					{ "description", "What the user did recently: speech, what they looked at and pointed at (after a short dwell), button presses, grabs, and events that behaviors logged. Newest last." },
 					{ "inputSchema", obj_schema({ { "since_id", num_prop("Only events after this id (from an earlier call's last_id).") },
@@ -190,12 +202,17 @@ std::string WorldTools::instructions() {
 		   "it looks far better than anything built from primitives, and library models are already real size, so leave out "
 		   "fit_size unless the user asks for a size. Build with create_node for abstract or simple shapes, for things no model "
 		   "fits, and for parts you will animate. Create things under Objects so undo covers them. "
+		   "Saving: \"save this/the world as X\" means save_world; \"load X\" load_world; \"new world\" new_world. "
+		   "\"Save that\" (or \"save this\") while pointing at an object means keep that one object as a reusable item: "
+		   "use the pointed object_id with save_prefab when that tool exists, naming it from what it is (\"tv\") unless the "
+		   "user gave a name. "
 		   "After a visual change that matters, capture_view to check it looks right.";
 }
 
 bool WorldTools::handles(const std::string &n) {
 	static const char *names[] = { "get_scene_tree", "inspect", "query_region", "get_class_info", "create_node",
-		"set_properties", "delete_node", "reparent_node", "capture_view", "get_events", "import_model", "search_models" };
+		"set_properties", "delete_node", "reparent_node", "capture_view", "get_events", "import_model", "search_models",
+		"save_world", "load_world", "new_world", "list_worlds" };
 	for (const char *x : names) {
 		if (n == x) {
 			return true;
@@ -206,7 +223,7 @@ bool WorldTools::handles(const std::string &n) {
 
 // Nodes added without a name get "@Class@123" names; give them readable, stable ones
 // so paths Claude sees (e.g. "Sun", "floor/Mesh") keep working.
-static void tidy_names(Node *n) {
+void tidy_names(Node *n) {
 	for (int i = 0; i < n->get_child_count(); i++) {
 		Node *c = n->get_child(i);
 		String name = c->get_name();
@@ -239,6 +256,10 @@ ToolResult WorldTools::call(const std::string &n, const json &a) {
 	if (n == "get_events") return get_events(a);
 	if (n == "import_model") return import_model(a);
 	if (n == "search_models") return search_models(a);
+	if (n == "save_world") return save_world(a);
+	if (n == "load_world") return load_world(a);
+	if (n == "new_world") return new_world(a);
+	if (n == "list_worlds") return list_worlds(a);
 	return err("unknown tool: " + n);
 }
 
@@ -720,6 +741,9 @@ ToolResult WorldTools::create_node(const json &a) {
 		node->set_name(name);
 	}
 	parent->add_child(node, true);
+	if (parent == s.root) {
+		node->set_meta("wordspace_scenery", true); // part of the world, saved with it
+	}
 	// Owner = the top-level object, so duplicate() (undo snapshots) and saving keep the parts.
 	set_owner_recursive(node, node);
 	json out = { { "id", to_std(object_id_for(node)) }, { "path", path_of(node) }, { "nodes_created", count } };
@@ -1204,6 +1228,8 @@ void WorldTools::process(double p_delta) {
 		}
 		imports.erase(imports.begin() + i);
 	}
+
+	autosave_tick(p_delta);
 
 	sample_timer += p_delta;
 	if (sample_timer >= 0.1) {

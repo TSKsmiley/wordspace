@@ -25,6 +25,7 @@
 #include <godot_cpp/classes/procedural_sky_material.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
 #include <godot_cpp/classes/scene_tree.hpp>
+#include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/sky.hpp>
 #include <godot_cpp/classes/standard_material3d.hpp>
 #include <godot_cpp/classes/static_body3d.hpp>
@@ -67,6 +68,20 @@ const char *SYSTEM_PROMPT =
 		"so be quick: think briefly, and build anything made of several parts with ONE create_node call that has nested "
 		"children (a sofa is one call, not dozens of spawn_cube calls). If a request will take a while, first say in a few "
 		"words what you are about to do.";
+
+// The lobby comes first, unless a flag starts straight in a world (--no-lobby, or the
+// test flags --say=, --hear=, --seed-cube=, --tutorial).
+bool lobby_skipped(const PackedStringArray &p_args) {
+	if (p_args.has("--no-lobby") || p_args.has("--tutorial")) {
+		return true;
+	}
+	for (const String &a : p_args) {
+		if (a.begins_with("--say=") || a.begins_with("--hear=") || a.begins_with("--seed-cube=")) {
+			return true;
+		}
+	}
+	return false;
+}
 
 std::string to_std(const String &s) {
 	CharString cs = s.utf8();
@@ -136,6 +151,8 @@ void Wordspace::_ready() {
 			claude_path = a.substr(9); // e.g. a different Claude Code install
 		} else if (a.begins_with("--port=")) {
 			mcp_port = a.substr(7).to_int(); // MCP server port, default 7878
+		} else if (a.begins_with("--graphics=")) {
+			graphics_arg = a.substr(11);
 		} else if (a.begins_with("--say=")) {
 			pending_say = a.substr(6); // test request, pointed from the camera
 		}
@@ -179,6 +196,10 @@ void Wordspace::_ready() {
 		ws.mcp = &mcp;
 		ws.hands_tracked = xr_active;
 		ws.world_dir = ProjectSettings::get_singleton()->globalize_path("user://worlds/default");
+		ws.saves_dir = ProjectSettings::get_singleton()->globalize_path("user://saves");
+		ws.run_tool = [this](const std::string &n, const json &a) { return behaviors.run_tool(n, a, [&]() { return handle_tool(n, a); }); };
+		// --fresh: start empty instead of restoring the last session. With the lobby, Continue restores it.
+		ws.restore_last = !user_args.has("--fresh") && lobby_skipped(user_args);
 		world_tools.setup(ws);
 	}
 	start_mcp();
@@ -209,17 +230,44 @@ void Wordspace::setup_lobby(const PackedStringArray &p_args) {
 	wordspace::Lobby::Setup ls;
 	ls.root = this;
 	ls.objects = objects_root;
-	ls.floor = Object::cast_to<Node3D>(get_node_or_null(NodePath("floor")));
-	ls.sun = Object::cast_to<Node3D>(get_node_or_null(NodePath("Sun")));
-	ls.world_env = Object::cast_to<WorldEnvironment>(get_node_or_null(NodePath("WorldEnvironment")));
 	ls.head = camera;
 	ls.xr = xr_active;
 	ls.status = [this](const String &t) { set_status(t); };
-	ls.say = [this](const String &t) { voice.say(to_std(t)); };
+	ls.say = [this](const String &t) {
+		if (voice) {
+			voice->say(to_std(t));
+		}
+	};
 	ls.start_tutorial = [this](const String &) { tutorial.start(); };
 	ls.stop_tutorial = [this]() { tutorial.stop(); };
 	ls.quit = [this]() { get_tree()->quit(); };
-	// World save/load hooks (WorldSlots) are wired here once world save is in.
+	// World save/load (world_save.cpp).
+	ls.slots.has_last = [this]() { return world_tools.has_autosave(); };
+	ls.slots.last_label = [this]() {
+		json info = world_tools.autosave_info();
+		if (!info.is_object()) {
+			return String("Your last world.");
+		}
+		String name = to_godot(info.value("world_name", std::string()));
+		String label = name.is_empty() ? String("Your last world") : name;
+		Time *tm = Time::get_singleton();
+		String saved = to_godot(info.value("saved_at", std::string()));
+		if (!saved.is_empty()) {
+			// saved_at is local time; compare with local now so time zones cancel out.
+			int64_t ago = tm->get_unix_time_from_datetime_string(tm->get_datetime_string_from_system(false, true)) - tm->get_unix_time_from_datetime_string(saved);
+			String when = ago < 90 ? String("just now") : ago < 5400 ? vformat("%d min ago", (int)(ago / 60)) : ago < 129600 ? vformat("%d h ago", (int)(ago / 3600)) : vformat("%d days ago", (int)(ago / 86400));
+			label += ", saved " + when;
+		}
+		int n = info.value("objects", 0);
+		return label + vformat(".\n%d object%s.", n, n == 1 ? "" : "s");
+	};
+	ls.slots.load_last = [this](std::string &err) { return world_tools.load_autosave(err); };
+	ls.slots.start_new = [this](const String &name, std::string &) {
+		world_tools.start_new_world(to_std(name));
+		return true;
+	};
+	ls.slots.save_current = [this](std::string &err) { return world_tools.save_autosave_now(err); };
+	ls.slots.set_saving = [this](bool on) { world_tools.set_saving_enabled(on); };
 	lobby.setup(ls);
 
 	wordspace::Tutorial::Setup ts;
@@ -229,31 +277,31 @@ void Wordspace::setup_lobby(const PackedStringArray &p_args) {
 	ts.status_panel = status_label;
 	ts.reply_panel = reply_label;
 	ts.xr = xr_active;
-	ts.say = [this](const String &t) { voice.say(to_std(t)); };
+	ts.say = [this](const String &t) {
+		if (voice) {
+			voice->say(to_std(t));
+		}
+	};
 	ts.to_lobby = [this]() {
 		std::string err;
 		lobby.choose(wordspace::LobbyChoice::Lobby, "", err);
 	};
 	tutorial.setup(ts);
 
-	// The lobby comes first, unless a test flag starts straight in a world.
-	bool skip = p_args.has("--no-lobby") || p_args.has("--tutorial");
-	for (const String &a : p_args) {
-		if (a.begins_with("--say=") || a.begins_with("--hear=") || a.begins_with("--seed-cube=")) {
-			skip = true;
-		}
-	}
 	if (p_args.has("--tutorial")) {
 		tutorial.start();
-	} else if (!skip) {
+	} else if (!lobby_skipped(p_args)) {
 		lobby.show();
 	}
 }
 
 void Wordspace::_exit_tree() {
-	voice.stop();
+	if (voice) {
+		voice->stop();
+	}
 	claude.stop();
 	mcp.stop();
+	world_tools.on_exit(); // autosave while the world is still here, before behaviors shut down
 	behaviors.shutdown();
 }
 
@@ -425,9 +473,13 @@ void Wordspace::build_world() {
 	add_child(we);
 
 	DirectionalLight3D *sun = memnew(DirectionalLight3D);
-	sun->set_name("Sun");
 	sun->set_rotation_degrees(Vector3(-50, 30, 0));
 	add_child(sun);
+	sky_mat->set_sky_top_color(Color(0.22, 0.42, 0.78));
+	sky_mat->set_sky_horizon_color(Color(0.66, 0.74, 0.86));
+	sky_mat->set_ground_horizon_color(Color(0.66, 0.74, 0.86));
+	sky_mat->set_ground_bottom_color(Color(0.18, 0.17, 0.16));
+	graphics.setup(get_viewport(), env.ptr(), sun, xr_active, graphics_arg);
 
 	StaticBody3D *floor = memnew(StaticBody3D);
 	floor->set_name("floor");
@@ -439,6 +491,7 @@ void Wordspace::build_world() {
 	Ref<StandardMaterial3D> fm;
 	fm.instantiate();
 	fm->set_albedo(Color(0.35, 0.38, 0.42));
+	fm->set_roughness(0.85);
 	floor_mesh->set_material_override(fm);
 	floor->add_child(floor_mesh);
 	CollisionShape3D *floor_shape = memnew(CollisionShape3D);
@@ -566,6 +619,7 @@ void Wordspace::_process(double p_delta) {
 	update_turn_status();
 	update_tts();
 	update_controller_models();
+	graphics.process(p_delta);
 }
 
 void Wordspace::poll_claude() {
@@ -634,7 +688,9 @@ void Wordspace::show_reply(const String &p_text) {
 		}
 		spoken += (i ? " " : "") + sentences[i];
 	}
-	voice.say(spoken);
+	if (voice) {
+		voice->say(spoken);
+	}
 }
 
 void Wordspace::update_turn_status() {
@@ -813,38 +869,82 @@ void Wordspace::flush_queued_requests() {
 }
 
 void Wordspace::setup_tts(const PackedStringArray &p_args) {
-	// Claude's replies are spoken with piper. --mute turns this off; --piper= and
-	// --voice= pick the program and the .onnx voice.
+	// Two piper voices, both small enough to run on the Steam Frame's CPU.
+	// "Good voice": a high-quality model (--good-voice=, default en_US-ryan-high).
+	// "Performance voice": a medium model (--voice=, default en_US-libritts_r-medium).
+	// Good is used with Forward+ graphics (a PC), performance on the Mobile renderer.
+	// --voice-quality=good|performance forces one, --mute turns speech off.
 	String home = OS::get_singleton()->get_environment("HOME");
-	String piper_home = home + "/.local/share/wordspace-piper";
-	String piper = "", model = piper_home + "/en_US-lessac-medium.onnx";
+	voice_dir = home + "/.local/share/wordspace-piper";
+	String good_name = "en_US-ryan-high", perf_name = "en_US-libritts_r-medium";
+	String quality;
 	for (const String &a : p_args) {
 		if (a == "--mute") {
 			return;
 		} else if (a.begins_with("--piper=")) {
-			piper = a.substr(8);
+			piper_program = a.substr(8);
 		} else if (a.begins_with("--voice=")) {
-			model = a.substr(8);
+			perf_name = a.substr(8);
+		} else if (a.begins_with("--good-voice=")) {
+			good_name = a.substr(13);
+		} else if (a.begins_with("--voice-quality=")) {
+			quality = a.substr(16);
 		}
 	}
-	if (piper.is_empty()) {
+	if (piper_program.is_empty()) {
 		// Prefer the copy in our own folder; Steam launches often have a minimal PATH.
-		piper = FileAccess::file_exists(piper_home + "/venv/bin/piper") ? piper_home + "/venv/bin/piper" : String("piper");
+		piper_program = FileAccess::file_exists(voice_dir + "/venv/bin/piper") ? voice_dir + String("/venv/bin/piper") : String("piper");
 	}
-	if (!FileAccess::file_exists(model)) {
-		String local = ProjectSettings::get_singleton()->globalize_path("res://models/en_US-lessac-medium.onnx");
+	good_model = voice_path(good_name);
+	perf_model = voice_path(perf_name);
+	bool good = quality.is_empty() ? graphics.is_forward_plus() : quality == "good";
+	set_voice_quality(good);
+}
+
+String Wordspace::voice_path(const String &p_name) const {
+	// A name (looked up in the voice folder, then res://models) or a path to an .onnx.
+	if (p_name.ends_with(".onnx")) {
+		return p_name;
+	}
+	String path = voice_dir + String("/") + p_name + String(".onnx");
+	if (!FileAccess::file_exists(path)) {
+		String local = ProjectSettings::get_singleton()->globalize_path("res://models/" + p_name + ".onnx");
 		if (FileAccess::file_exists(local)) {
-			model = local;
+			return local;
 		}
 	}
+	return path;
+}
+
+bool Wordspace::set_voice_quality(bool p_good) {
+	// Try the asked-for voice first, then the other one, then the old default.
+	std::vector<std::pair<String, bool>> tries = { { p_good ? good_model : perf_model, p_good }, { p_good ? perf_model : good_model, !p_good },
+		{ voice_path("en_US-lessac-medium"), false } };
 	std::string error;
-	if (!voice.start(to_std(piper), to_std(model), error)) {
-		UtilityFunctions::print("[tts] spoken replies are off: " + to_godot(error) + " (see README)");
-		return;
+	for (const auto &t : tries) {
+		auto v = std::make_unique<wordspace::PiperVoice>();
+		if (v->start(to_std(piper_program), to_std(t.first), error)) {
+			return use_voice(std::move(v), t.second);
+		}
+		UtilityFunctions::print("[tts] " + to_godot(error));
+	}
+	UtilityFunctions::print("[tts] spoken replies are off (see README)");
+	return false;
+}
+
+bool Wordspace::use_voice(std::unique_ptr<wordspace::Voice> p_voice, bool p_good) {
+	if (voice) {
+		voice->stop();
+	}
+	voice = std::move(p_voice);
+	voice_is_good = p_good;
+	if (voice_player) {
+		voice_player->queue_free();
+		voice_player = nullptr;
 	}
 	Ref<AudioStreamGenerator> gen;
 	gen.instantiate();
-	gen->set_mix_rate(voice.sample_rate());
+	gen->set_mix_rate(voice->sample_rate());
 	gen->set_buffer_length(0.5);
 	voice_player = memnew(AudioStreamPlayer);
 	voice_player->set_name("Voice");
@@ -852,7 +952,20 @@ void Wordspace::setup_tts(const PackedStringArray &p_args) {
 	add_child(voice_player);
 	voice_player->play();
 	voice_playback = voice_player->get_stream_playback();
-	UtilityFunctions::print(vformat("[tts] piper voice %s at %d Hz", model, voice.sample_rate()));
+	UtilityFunctions::print(vformat("[tts] %s voice: %s at %d Hz", p_good ? "good" : "performance", to_godot(voice->describe()), voice->sample_rate()));
+	return true;
+}
+
+json Wordspace::list_voices() const {
+	json out = json::array();
+	PackedStringArray files = DirAccess::get_files_at(voice_dir);
+	for (const String &f : files) {
+		if (f.ends_with(".onnx")) {
+			String full = voice_dir + String("/") + f;
+			out.push_back(json{ { "voice", to_std(f.get_basename()) }, { "current", full == (voice_is_good ? good_model : perf_model) } });
+		}
+	}
+	return out;
 }
 
 void Wordspace::update_tts() {
@@ -863,11 +976,11 @@ void Wordspace::update_tts() {
 	if (space <= 0) {
 		return;
 	}
-	size_t n = voice.take(voice_buf, (size_t)space);
+	size_t n = voice ? voice->take(voice_buf, (size_t)space) : 0;
 	if (n == 0) {
 		if (voice_speaking && uptime - voice_last_audio > 0.5) {
 			voice_speaking = false;
-			UtilityFunctions::print(vformat("[tts] done speaking, %.1f s of audio", voice_samples / (double)voice.sample_rate()));
+			UtilityFunctions::print(vformat("[tts] done speaking, %.1f s of audio", voice_samples / (double)voice->sample_rate()));
 		}
 		return;
 	}
@@ -938,6 +1051,30 @@ json Wordspace::tool_definitions() const {
 											 { "required", json::array({ "id" }) } } } },
 			{ { "name", "list_objects" },
 					{ "description", "List every object you created, with id, position, size and colour." },
+					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
+			{ { "name", "set_graphics_quality" },
+					{ "description", "Set the rendering quality. 'max' (on a PC): global illumination, reflections, volumetric fog, soft 8k shadows, MSAA 4x. "
+									 "'balanced': ambient occlusion, glow, soft shadows. 'performance': the lightest. Use when the user asks for "
+									 "e.g. \"max graphics\" or \"performance mode\", or when get_performance shows the frame rate below target." },
+					{ "inputSchema", { { "type", "object" },
+											 { "properties", { { "level", { { "type", "string" }, { "enum", { "max", "balanced", "performance" } } } } } },
+											 { "required", json::array({ "level" }) } } } },
+			{ { "name", "set_voice_quality" },
+					{ "description", "Switch between the 'good' voice (a high-quality voice) and the 'performance' voice (lighter), "
+									 "e.g. when the user says \"good voice\" or \"performance voice\"." },
+					{ "inputSchema", { { "type", "object" },
+											 { "properties", { { "quality", { { "type", "string" }, { "enum", { "good", "performance" } } } } } },
+											 { "required", json::array({ "quality" }) } } } },
+			{ { "name", "list_voices" },
+					{ "description", "List the installed voices. set_voice makes one the voice for the current quality (good or performance)." },
+					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
+			{ { "name", "set_voice" },
+					{ "description", "Change the voice your replies are spoken in, e.g. when the user says \"change your voice\" or names one. Use list_voices first." },
+					{ "inputSchema", { { "type", "object" },
+											 { "properties", { { "voice", { { "type", "string" }, { "description", "Voice name from list_voices, e.g. en_US-ryan-high." } } } } },
+											 { "required", json::array({ "voice" }) } } } },
+			{ { "name", "get_performance" },
+					{ "description", "Frame rate, target refresh rate, renderer, GPU and the current graphics quality." },
 					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
 			{ { "name", "get_user_pose" },
 					{ "description", "Where the user's head and hands are right now." },
@@ -1045,6 +1182,52 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 			}
 		}
 		return { out, false };
+	}
+	if (p_name == "set_graphics_quality") {
+		wordspace::Graphics::Level l;
+		if (!wordspace::Graphics::parse(p_args.value("level", std::string()), l)) {
+			return { "level must be max, balanced or performance", true };
+		}
+		graphics.apply(l, "set_graphics_quality");
+		// The good voice runs on the GPU too: performance mode frees it, max brings it back.
+		if (l == wordspace::Graphics::PERFORMANCE && voice_is_good) {
+			set_voice_quality(false);
+		} else if (l == wordspace::Graphics::MAX && voice && !voice_is_good) {
+			set_voice_quality(true);
+		}
+		return { graphics.status(), false };
+	}
+	if (p_name == "list_voices") {
+		return { { { "voices", list_voices() }, { "folder", to_std(voice_dir) } }, false };
+	}
+	if (p_name == "set_voice") {
+		std::string v = p_args.value("voice", std::string());
+		if (v.empty() || v.find('/') != std::string::npos) {
+			return { { { "error", "give a voice name" }, { "voices", list_voices() } }, true };
+		}
+		String path = voice_path(to_godot(v));
+		if (!FileAccess::file_exists(path)) {
+			return { { { "error", "no such voice" }, { "voices", list_voices() } }, true };
+		}
+		// The voice becomes the one for the current quality.
+		(voice_is_good ? good_model : perf_model) = path;
+		bool ok = set_voice_quality(voice_is_good);
+		if (!ok) {
+			return { { { "error", "could not use that voice" }, { "voices", list_voices() } }, true };
+		}
+		return { { { "voice", v }, { "quality", voice_is_good ? "good" : "performance" } }, false };
+	}
+	if (p_name == "set_voice_quality") {
+		bool good = p_args.value("quality", std::string()) == "good";
+		set_voice_quality(good);
+		json r = { { "quality", voice_is_good ? "good" : "performance" } };
+		if (good && !voice_is_good) {
+			r["note"] = "the good voice is not installed, so the performance voice is used";
+		}
+		return { r, false };
+	}
+	if (p_name == "get_performance") {
+		return { graphics.status(), false };
 	}
 	if (p_name == "get_user_pose") {
 		auto pose = [](Node3D *n) {

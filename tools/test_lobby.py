@@ -161,7 +161,7 @@ try:
     check(r["handled"], "\"go back to the lobby\" is handled", r)
     s = wait_for(lambda: (lambda x: x if x["active"] and not x["fading"] else None)(lobby()))
     check(s and s["active"] and s["can_continue"], "back in the lobby, Continue is available", s)
-    check(s and "castle" in s["cards"][0]["subtitle"], "Continue names the world", s)
+    check(s and "castle" in s["cards"][0]["subtitle"], "Continue names the saved world", s)
 
     # ---- click Continue with the trigger, aiming at the card (the real pointing path)
     lobby("look_at", option="continue")
@@ -193,7 +193,7 @@ try:
     check(t["active"] and t["step"] == "talk", "tutorial starts at 'talk'", t)
     objs, _ = tool("list_objects")
     check(objs == [], "the tutorial starts in an empty world", objs)
-    time.sleep(0.3)
+    time.sleep(0.5)
     screenshot("tutorial.jpg")
 
     def turn(text, tools, pointing=None, hands=None):
@@ -209,40 +209,54 @@ try:
         t = wait_for(lambda: (lambda x: x if x["step"] == expect else None)(tut()), 2.0)
         check(t and t["step"] == expect, f"tutorial moves on to '{expect}'", tut())
 
-    # talk
+    # talk: the rug
     turn("look around", [("list_objects", {})])
     check(not tut()["completed"], "a look-only turn does not complete 'talk'", tut())
-    (c1, _), = turn("make a red cube", [("spawn_cube", {"position": [0, 0.15, -1.5]})])
+    turn("put a cosy rug in the middle of the floor", [("spawn_cube", {"position": [0, 0.01, -1.5]})])
     check(tut()["completed"], "'talk' completes when Claude builds something", tut())
-    advance("there")
-    # there
-    turn("put a blue ball there", [("spawn_cube", {"position": [0.5, 0.15, -1.5]})])
-    check(not tut()["completed"], "'there' needs pointing", tut())
+    advance("sofa")
+    # sofa: "there"
+    turn("put a sofa there", [("spawn_cube", {"position": [0.5, 0.15, -1.5]})])
+    check(not tut()["completed"], "'sofa' needs pointing", tut())
     pointing = [{"word": "there", "gesture": True, "hit": {"point": [0.5, 0, -2], "object_id": ""}}]
-    turn("put a blue ball there", [("spawn_cube", {"position": [0.5, 0.15, -2]})], pointing)
-    check(tut()["completed"], "'there' completes with pointing", tut())
-    advance("this")
-    # this
-    pointing = [{"word": "this", "gesture": True, "hit": {"point": [0, 0.15, -1.5], "object_id": c1["id"]}}]
-    turn("make this bigger", [("move_object", {"id": c1["id"], "position": [0, 0.3, -1.5]})], pointing)
-    check(tut()["completed"], "'this' completes when pointing at an object", tut())
-    advance("hands")
-    # hands (flatscreen: any change)
-    turn("make a box one metre wide", [("spawn_cube", {"position": [-1, 0.5, -2], "size": 1.0})])
-    check(tut()["completed"], "'hands' completes on flatscreen with a size", tut())
+    (sofa, _), = turn("put a sofa there", [("spawn_cube", {"position": [0.5, 0.4, -2.5], "size": 0.8})], pointing)
+    check(tut()["completed"], "'sofa' completes with pointing", tut())
+    advance("move")
+    # move: "this ... there"
+    pointing = [{"word": "this", "gesture": True, "hit": {"point": [0.5, 0.4, -2.5], "object_id": sofa["id"]}},
+                {"word": "there", "gesture": True, "hit": {"point": [-0.5, 0, -2.5], "object_id": ""}}]
+    turn("move this there", [("move_object", {"id": sofa["id"], "position": [-0.5, 0.4, -2.5]})], pointing)
+    check(tut()["completed"], "'move' completes when pointing at an object", tut())
+    advance("table")
+    # table (flatscreen: any change)
+    turn("put a coffee table one metre wide in front of the sofa", [("spawn_cube", {"position": [-0.5, 0.2, -1.6], "size": 0.4})])
+    check(tut()["completed"], "'table' completes on flatscreen with a size", tut())
     advance("wrists")
     t = tut()
     check(t["skip_label"] == "Next", "wrist step on flatscreen has a Next button", t)
     tut("skip")
-    t = tut()
-    check(t["step"] == "prefab", "Next moves on to 'prefab'", t)
-    # prefab
-    p, perr = tool("insert_prefab", prefab="push_button", position=[0.3, 0, -1.2])
+    check(tut()["step"] == "lamp", "Next moves on to 'lamp'", tut())
+    # lamp with a working switch
+    sw, swerr = tool("insert_prefab", prefab="toggle_switch", position=[0.6, 0, -2.2], label="lamp")
     tut("turn_done")
-    check(not perr and tut()["completed"], "'prefab' completes with insert_prefab", [p, tut()])
+    check(not swerr and tut()["completed"], "'lamp' completes when Claude adds the switch", [sw, tut()])
+    advance("lamp_on")
+    time.sleep(0.4)
+    check(not tut()["completed"], "'lamp_on' waits for the switch", tut())
+    r, rerr = tool("set_properties", path=sw["id"], properties={"on": True})
+    t = wait_for(lambda: (lambda x: x if x["completed"] else None)(tut()), 2.0)
+    check(t and t["completed"], "'lamp_on' completes when the switch flips", [r, tut()])
+    advance("tv")
+    tv, tverr = tool("insert_prefab", prefab="tv", position=[-0.5, 0, -0.6])
+    tut("turn_done")
+    check(not tverr and tut()["completed"], "'tv' completes with the TV prefab", [tv, tut()])
+    advance("tv_on")
+    time.sleep(0.4)
+    r, rerr = tool("set_properties", path=tv["id"], properties={"on": False})
+    t = wait_for(lambda: (lambda x: x if x["completed"] else None)(tut()), 2.0)
+    check(t and t["completed"], "'tv_on' completes when the TV is switched", [r, tut()])
     advance("save")
-    pid = p.get("id") if isinstance(p, dict) else None
-    sv, serr = tool("save_prefab", object_id=pid, name="my_button")
+    sv, serr = tool("save_prefab", object_id=tv["id"], name="my_tv")
     tut("turn_done")
     check(not serr and tut()["completed"], "'save' completes with save_prefab", [sv, tut()])
     advance("undo")
@@ -259,6 +273,7 @@ try:
     lobby("say", text="lobby")
     s = wait_for(lambda: (lambda x: x if x["active"] and not x["fading"] else None)(lobby()))
     check(s and s["active"] and not tut()["active"], "saying 'lobby' ends the tutorial and opens the lobby", [s, tut()])
+    check(s and "castle" in s["cards"][0]["subtitle"], "the tutorial did not replace the last world", s)
 
     # ---- Exit
     lobby("press", option="exit")

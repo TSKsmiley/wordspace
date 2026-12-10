@@ -1,0 +1,169 @@
+#include "graphics.h"
+
+#include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/rendering_server.hpp>
+#include <godot_cpp/classes/xr_interface.hpp>
+#include <godot_cpp/classes/xr_server.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
+using namespace godot;
+
+namespace wordspace {
+
+const char *Graphics::name(Level l) {
+	switch (l) {
+		case PERFORMANCE:
+			return "performance";
+		case BALANCED:
+			return "balanced";
+		default:
+			return "max";
+	}
+}
+
+bool Graphics::parse(const std::string &s, Level &out) {
+	if (s == "max" || s == "high" || s == "ultra") {
+		out = MAX;
+	} else if (s == "balanced" || s == "medium") {
+		out = BALANCED;
+	} else if (s == "performance" || s == "low" || s == "fast") {
+		out = PERFORMANCE;
+	} else {
+		return false;
+	}
+	return true;
+}
+
+void Graphics::setup(Viewport *p_viewport, Environment *p_env, DirectionalLight3D *p_sun, bool p_xr, const String &p_forced) {
+	viewport = p_viewport;
+	env = p_env;
+	sun = p_sun;
+	xr = p_xr;
+	RenderingServer *rs = RenderingServer::get_singleton();
+	forward_plus = rs->get_current_rendering_method() == "forward_plus";
+	UtilityFunctions::print(vformat("[graphics] renderer %s on %s", rs->get_current_rendering_method(), rs->get_video_adapter_name()));
+
+	Level l = forward_plus ? MAX : PERFORMANCE; // a PC gets everything; the Frame stays lean
+	Level forced;
+	if (!p_forced.is_empty() && parse(std::string(p_forced.utf8().get_data()), forced)) {
+		l = forced;
+		user_chose = true;
+	}
+	apply(l, user_chose ? "--graphics" : "automatic");
+}
+
+void Graphics::apply(Level p_level, const char *p_why) {
+	current = p_level;
+	const bool max = p_level == MAX && forward_plus; // SDFGI, SSR, SSIL and fog need Forward+
+	const bool mid = p_level >= BALANCED;
+	RenderingServer *rs = RenderingServer::get_singleton();
+
+	if (env) {
+		env->set_tonemapper(Environment::TONE_MAPPER_AGX);
+		env->set_tonemap_exposure(1.0);
+		env->set_glow_enabled(mid);
+		env->set_glow_intensity(0.6);
+		env->set_glow_bloom(0.05);
+
+		env->set_ssao_enabled(mid && forward_plus);
+		env->set_ssao_radius(1.2);
+		env->set_ssao_intensity(1.6);
+		env->set_ssil_enabled(max);
+
+		env->set_sdfgi_enabled(max);
+		env->set_sdfgi_use_occlusion(true);
+		env->set_sdfgi_cascades(4);
+		env->set_sdfgi_min_cell_size(0.1);
+		env->set_sdfgi_energy(1.0);
+
+		env->set_ssr_enabled(max);
+		env->set_ssr_max_steps(48);
+
+		fog_wanted = max;
+		fog_on = max && env->get_background() == Environment::BG_SKY;
+		env->set_volumetric_fog_enabled(fog_on);
+		env->set_volumetric_fog_density(0.006);
+		env->set_volumetric_fog_albedo(Color(0.92, 0.94, 1.0));
+		env->set_volumetric_fog_anisotropy(0.6); // light shafts glow towards the sun
+		env->set_volumetric_fog_length(48.0);
+	}
+	if (sun) {
+		sun->set_shadow(true);
+		sun->set_shadow_mode(mid ? DirectionalLight3D::SHADOW_PARALLEL_4_SPLITS : DirectionalLight3D::SHADOW_PARALLEL_2_SPLITS);
+		sun->set_param(Light3D::PARAM_SHADOW_MAX_DISTANCE, max ? 60.0 : 30.0);
+		sun->set_param(Light3D::PARAM_SHADOW_BLUR, max ? 1.5 : 1.0);
+		sun->set_param(Light3D::PARAM_ENERGY, 1.1);
+		sun->set_param(Light3D::PARAM_VOLUMETRIC_FOG_ENERGY, 1.4);
+	}
+	rs->directional_shadow_atlas_set_size(max ? 8192 : (mid ? 4096 : 2048), true);
+	rs->directional_soft_shadow_filter_set_quality(max ? RenderingServer::SHADOW_QUALITY_SOFT_HIGH
+													   : (mid ? RenderingServer::SHADOW_QUALITY_SOFT_LOW : RenderingServer::SHADOW_QUALITY_HARD));
+	if (viewport) {
+		// MSAA keeps edges clean in a headset, where shimmering is very visible.
+		viewport->set_msaa_3d(max ? Viewport::MSAA_4X : Viewport::MSAA_2X);
+		viewport->set_screen_space_aa(Viewport::SCREEN_SPACE_AA_DISABLED);
+	}
+	slow_for = 0.0;
+	UtilityFunctions::print(vformat("[graphics] quality %s (%s)%s", name(p_level), p_why,
+			(p_level == MAX && !forward_plus) ? ", but the Mobile renderer has no GI, SSR or fog" : ""));
+}
+
+double Graphics::target_fps() const {
+	if (xr) {
+		Ref<XRInterface> openxr = XRServer::get_singleton()->find_interface("OpenXR");
+		if (openxr.is_valid()) {
+			double r = openxr->call("get_display_refresh_rate");
+			if (r > 1.0) {
+				return r;
+			}
+		}
+		return 90.0;
+	}
+	return 60.0;
+}
+
+void Graphics::process(double delta) {
+	clock += delta;
+	double fps = Engine::get_singleton()->get_frames_per_second();
+	fps_sum += fps;
+	fps_samples++;
+	const double target = target_fps();
+	// No fog over passthrough (the real room shows through the background).
+	if (env) {
+		bool want = fog_wanted && env->get_background() == Environment::BG_SKY;
+		if (want != fog_on) {
+			fog_on = want;
+			env->set_volumetric_fog_enabled(fog_on);
+		}
+	}
+
+	// Missing the headset's refresh rate is far worse than missing some polish: if
+	// max can't hold it for 5 s, step down (unless the user asked for max).
+	if (clock > 8.0 && current == MAX && !user_chose) {
+		slow_for = fps < target * 0.92 ? slow_for + delta : 0.0;
+		if (slow_for > 5.0) {
+			apply(BALANCED, "max could not hold the refresh rate");
+		}
+	}
+	if (clock >= next_log) {
+		next_log = clock + 30.0;
+		UtilityFunctions::print(vformat("[perf] %.0f fps average (target %.0f), quality %s", fps_sum / std::max(1, fps_samples), target, name(current)));
+		fps_sum = 0.0;
+		fps_samples = 0;
+	}
+}
+
+nlohmann::json Graphics::status() const {
+	RenderingServer *rs = RenderingServer::get_singleton();
+	return {
+		{ "quality", name(current) },
+		{ "renderer", std::string(rs->get_current_rendering_method().utf8().get_data()) },
+		{ "gpu", std::string(rs->get_video_adapter_name().utf8().get_data()) },
+		{ "fps", Engine::get_singleton()->get_frames_per_second() },
+		{ "target_fps", target_fps() },
+		{ "features", current == MAX && forward_plus ? "SDFGI global illumination, SSAO, SSIL, SSR, volumetric fog, glow, AgX tonemap, 8k soft shadows, MSAA 4x"
+													  : (current == BALANCED ? "SSAO, glow, AgX tonemap, 4k soft shadows, MSAA 2x" : "glow off, basic shadows, MSAA 2x") },
+	};
+}
+
+} // namespace wordspace

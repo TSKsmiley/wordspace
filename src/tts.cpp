@@ -200,10 +200,6 @@ size_t PiperVoice::take(std::vector<float> &out, size_t max_samples) {
 	return n;
 }
 
-bool PiperVoice::has_audio() {
-	std::lock_guard<std::mutex> lock(mutex);
-	return read_pos < pcm.size();
-}
 
 std::vector<std::string> speakable_sentences(const std::string &text) {
 	// Drop code blocks, inline code markers and markdown emphasis/headers; the

@@ -7,8 +7,8 @@
 //
 // The lobby's nodes live under their own "Lobby" node, never under Objects, so
 // undo, world save and Claude's scene tools never see them. While it is shown,
-// the world (Objects, floor, sun) is hidden and the WorldEnvironment shows the
-// lobby's own night sky.
+// the world (Objects, floor, sun) is hidden, autosave is off, and the
+// WorldEnvironment shows the lobby's own night sky.
 #pragma once
 
 #include "mcp_server.h"
@@ -50,6 +50,7 @@ struct WorldSlots {
 	std::function<bool(std::string &)> load_last; // load it (false + error on failure)
 	std::function<bool(const String &, std::string &)> start_new; // fresh empty world, name may be empty
 	std::function<bool(std::string &)> save_current; // save before going back to the lobby
+	std::function<void(bool)> set_saving; // off while the lobby shows, so it never autosaves over the last world
 };
 
 // One clickable card: a panel with a coloured accent, title and subtitle,
@@ -85,6 +86,7 @@ public:
 	void clear() { cards.clear(); }
 	MenuCard *find(const String &p_id);
 	std::deque<std::unique_ptr<MenuCard>> cards;
+	double glow = 1.6; // frame brightness: high in the dark lobby, lower in a daylit world
 };
 
 enum class LobbyChoice {
@@ -111,9 +113,6 @@ public:
 	struct Setup {
 		Node3D *root = nullptr; // the Wordspace node
 		Node3D *objects = nullptr;
-		Node3D *floor = nullptr;
-		Node3D *sun = nullptr;
-		godot::WorldEnvironment *world_env = nullptr;
 		Node3D *head = nullptr;
 		bool xr = false;
 		std::function<void(const String &)> status;
@@ -148,16 +147,17 @@ private:
 	void start_fade(std::function<void()> p_mid);
 	void update_fade(double p_delta);
 	void update_ambient(double p_delta);
-	String hint_text() const;
 	bool can_continue() const;
 
 	Setup links;
 	Node3D *root = nullptr; // "Lobby" while shown
 	MenuCards cards;
+	// The world's scenery (sky, sun, floor) is found afresh each time, because loading a
+	// world replaces those nodes. Hidden nodes are kept by id and only restored if they still exist.
+	godot::ObjectID world_env_id;
 	godot::Ref<godot::Environment> world_environment; // restored when leaving
 	godot::Ref<godot::Environment> lobby_environment;
-	bool sun_was_visible = true;
-	bool floor_was_visible = true;
+	std::vector<godot::ObjectID> hidden_scenery;
 
 	struct Floater {
 		Node3D *node = nullptr;

@@ -11,10 +11,12 @@
 #include "room_tools.h"
 #include "speech.h"
 #include "tts.h"
+#include "graphics.h"
 #include "tutorial.h"
 #include "world_tools.h"
 
 #include <deque>
+#include <memory>
 
 #include <godot_cpp/classes/input_event.hpp>
 #include <godot_cpp/classes/label3d.hpp>
@@ -66,6 +68,10 @@ private:
 	void dispatch_turn(const String &p_spoken, const std::string &p_message);
 	void flush_queued_requests();
 	void setup_tts(const PackedStringArray &p_args);
+	bool set_voice_quality(bool p_good);
+	String voice_path(const String &p_name) const;
+	bool use_voice(std::unique_ptr<wordspace::Voice> p_voice, bool p_good);
+	nlohmann::json list_voices() const;
 	void update_tts();
 	void update_controller_models();
 	void on_controller_button(const String &p_name, const String &p_hand);
@@ -161,7 +167,11 @@ private:
 	std::vector<QueuedRequest> queued_requests; // said while Claude was busy
 
 	// Spoken replies (tts.h); --mute turns them off.
-	wordspace::PiperVoice voice;
+	wordspace::Graphics graphics;
+	String graphics_arg; // --graphics=max|balanced|performance
+	std::unique_ptr<wordspace::Voice> voice;
+	bool voice_is_good = false;
+	String piper_program, voice_dir, good_model, perf_model;
 	AudioStreamPlayer *voice_player = nullptr;
 	Ref<AudioStreamGeneratorPlayback> voice_playback;
 	std::vector<float> voice_buf;

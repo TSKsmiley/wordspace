@@ -139,7 +139,7 @@ void Tutorial::build_panel() {
 	accent_mat->set_albedo(AMBER);
 	accent_mat->set_feature(BaseMaterial3D::FEATURE_EMISSION, true);
 	accent_mat->set_emission(AMBER);
-	accent_mat->set_emission_energy_multiplier(1.8);
+	accent_mat->set_emission_energy_multiplier(0.7);
 	auto strip = [&](const Vector3 &size, const Vector3 &pos) {
 		Ref<BoxMesh> b;
 		b.instantiate();
@@ -194,6 +194,7 @@ void Tutorial::build_panel() {
 		dots.push_back(m);
 	}
 
+	buttons.glow = 0.6;
 	buttons.add(panel, "skip", "Skip", "", Color(0.6, 0.65, 0.8), Vector2(0.3, 0.1), Transform3D(Basis(), Vector3(-0.2, -h / 2 - 0.09, 0)));
 	buttons.add(panel, "lobby", "Lobby", "", Color(0.65, 0.4, 1.0), Vector2(0.3, 0.1), Transform3D(Basis(), Vector3(0.2, -h / 2 - 0.09, 0)));
 	for (auto &c : buttons.cards) {
@@ -217,7 +218,7 @@ void Tutorial::show_step(bool p_speak) {
 		Color c = i < step ? GREEN : (i == step ? AMBER : Color(0.3, 0.32, 0.38));
 		dots[i]->set_albedo(c);
 		dots[i]->set_emission(c);
-		dots[i]->set_emission_energy_multiplier(i <= step ? 1.5 : 0.1);
+		dots[i]->set_emission_energy_multiplier(i <= step ? 0.8 : 0.1);
 	}
 	bool manual = s.check == Check::Wrists && !links.xr;
 	if (MenuCard *b = buttons.find("skip")) {

@@ -314,7 +314,9 @@ void Wordspace::talk_begin() {
 	}
 	talking = true;
 	finish_at = -1.0;
-	voice.interrupt(); // stop talking over the user
+	if (voice) {
+		voice->interrupt(); // stop talking over the user
+	}
 	{
 		// Bias recognition towards the names of things in the world ("the rug", "the TV").
 		std::string names;
