@@ -179,6 +179,7 @@ private:
 
 	Snapshot capture();
 	void restore(Snapshot &p_s);
+	void copy_scenery_properties(Node *p_saved, Node *p_live);
 	void free_snapshot(Snapshot &p_s);
 	void git(const std::string &p_message);
 	void git_worker();

@@ -263,6 +263,9 @@ func _tick(delta):
     tool("test_begin_turn", label="sunset and a red floor")
     r1, e1 = tool("set_properties", path="Sun", properties={"light_color": "#ff8844"})
     r2, e2 = tool("set_properties", path="floor/MeshInstance3D", properties={"material_override:albedo_color": "red"})
+    env0, _ = tool("inspect", path="WorldEnvironment")
+    r3, e3 = tool("set_properties", path="WorldEnvironment", properties={"environment:ambient_light_energy": 3.5})
+    check(not e3, "changed the environment in place", r3)
     tool("test_end_turn")
     check(not e1 and not e2, "changed the sun colour and the floor material in place", [r1, r2])
     tool("test_begin_turn", label="undo the scenery")
@@ -270,6 +273,8 @@ func _tick(delta):
     tool("test_end_turn")
     sun1, _ = tool("inspect", path="Sun", properties=["light_color"])
     floor1, _ = tool("inspect", path="floor/MeshInstance3D")
+    env1, _ = tool("inspect", path="WorldEnvironment")
+    check("3.5" not in json.dumps(env1) and json.dumps(env1) == json.dumps(env0), "undo restores the environment (into the live one)", [env0, env1])
     check(not err and sun1["properties"]["light_color"] == sun0["properties"]["light_color"], "undo restores the sun colour", [sun0, sun1])
     check(json.dumps(floor1).count("ff0000") == 0 and json.dumps(floor1) == json.dumps(floor0).replace(floor0.get("path", ""), floor1.get("path", "")),
           "undo restores a material edited in place", [floor0, floor1])
