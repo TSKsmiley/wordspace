@@ -20,7 +20,7 @@ Wordspace opens in a **lobby**: a night-sky platform with four cards, **Continue
 
 The **tutorial** builds a living room with you, one skill per step, from a panel that floats beside you and reads each step aloud: push to talk (a rug), "there" (a sofa), "move this ... there", sizes with your hands (a coffee table), the wrist panels, a floor lamp with a switch that really lights it, flipping it, a TV with a power button, turning it on, "save that as my TV", and undo. Steps tick off by themselves from what you said, where you pointed, which tools Claude used and whether a switch, button, TV or light changed; Skip and Lobby buttons are on the panel. The tutorial room is never autosaved, so Continue still brings back your own world.
 
-Flags: `--no-lobby` starts straight in the last world (the old behaviour; the test flags `--say=`, `--hear=` and `--seed-cube=` do too), `--tutorial` starts the tutorial directly. Code: `src/lobby.*`, `src/tutorial.*`. Tests: `tools/test_lobby.py --godot /path/to/godot` (65 checks, with screenshots under /tmp/wordspace-lobby when xvfb-run is there).
+Flags: `--no-lobby` starts straight in the last world (the old behaviour; the test flags `--say=`, `--hear=` and `--seed-cube=` do too), `--tutorial` starts the tutorial directly. Code: `src/lobby.*`, `src/tutorial.*`. Tests: `tools/test_lobby.py --godot /path/to/godot` (66 checks, with screenshots under /tmp/wordspace-lobby when xvfb-run is there).
 
 ## MVP: point and say "there" (current)
 

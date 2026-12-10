@@ -473,6 +473,7 @@ void Wordspace::build_world() {
 	add_child(we);
 
 	DirectionalLight3D *sun = memnew(DirectionalLight3D);
+	sun->set_name("Sun");
 	sun->set_rotation_degrees(Vector3(-50, 30, 0));
 	add_child(sun);
 	sky_mat->set_sky_top_color(Color(0.22, 0.42, 0.78));
