@@ -21,13 +21,27 @@ FetchContent_Declare(json
     URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
 FetchContent_MakeAvailable(httplib json)
 
+# whisper.cpp for on-device speech to text, linked statically into the extension
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(WHISPER_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(whisper
+    GIT_REPOSITORY https://github.com/ggml-org/whisper.cpp.git
+    GIT_TAG v1.9.6
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(whisper)
+
 add_library(wordspace SHARED
     src/register_types.cpp
     src/wordspace.cpp
     src/mcp_server.cpp
-    src/claude_session.cpp)
+    src/claude_session.cpp
+    src/speech.cpp
+    src/voice.cpp)
 
-target_link_libraries(wordspace PRIVATE godot-cpp httplib::httplib nlohmann_json::nlohmann_json)
+target_link_libraries(wordspace PRIVATE godot-cpp httplib::httplib nlohmann_json::nlohmann_json whisper)
 
 get_target_property(GODOTCPP_SUFFIX godot-cpp GODOTCPP_SUFFIX)
 set(OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/game/bin/")

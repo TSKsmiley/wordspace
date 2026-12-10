@@ -6,12 +6,17 @@
 
 #include "claude_session.h"
 #include "mcp_server.h"
+#include "speech.h"
+
+#include <deque>
 
 #include <godot_cpp/classes/input_event.hpp>
 #include <godot_cpp/classes/label3d.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/xr_camera3d.hpp>
 #include <godot_cpp/classes/xr_controller3d.hpp>
+#include <godot_cpp/classes/audio_effect_capture.hpp>
+#include <godot_cpp/classes/audio_stream_player.hpp>
 #include <godot_cpp/classes/xr_origin3d.hpp>
 
 namespace godot {
@@ -47,6 +52,37 @@ private:
 	void poll_claude();
 	void set_status(const String &p_text);
 	void on_controller_button(const String &p_name, const String &p_hand);
+	void on_controller_button_released(const String &p_name, const String &p_hand);
+
+	// Voice and pointing (voice.cpp)
+	struct PoseSample {
+		uint64_t t_usec = 0;
+		Transform3D head;
+		Transform3D left;
+		Transform3D right;
+	};
+	struct PointingRay {
+		String source; // "left_hand", "right_hand" or "crosshair"
+		Vector3 origin;
+		Vector3 dir;
+		bool hit = false;
+		Vector3 point;
+		Vector3 normal;
+		String object_id;
+	};
+	void send_with_context(const String &p_text, const nlohmann::json &p_pointing);
+	void setup_voice();
+	void record_pose();
+	void update_voice(double p_delta);
+	void talk_begin();
+	void talk_end();
+	void on_transcript(const wordspace::Transcript &p_t);
+	const PoseSample *pose_at(uint64_t p_t_usec) const;
+	PointingRay cast_ray(const String &p_source, const Transform3D &p_xform) const;
+	nlohmann::json pointing_json(const PointingRay &p_ray) const;
+	void clear_ghosts();
+	void add_ghost(const PointingRay &p_ray, const String &p_word);
+	void apply_aim_script(double p_t);
 
 	wordspace::ToolResult handle_tool(const std::string &p_name, const nlohmann::json &p_args);
 	nlohmann::json tool_definitions() const;
@@ -57,6 +93,28 @@ private:
 	String claude_path = "claude";
 	bool xr_active = false;
 	int next_object_id = 1;
+
+	wordspace::SpeechRecognizer speech;
+	Ref<AudioEffectCapture> mic_capture;
+	AudioStreamPlayer *mic_player = nullptr;
+	double mic_rate = 48000.0;
+	std::deque<PoseSample> poses; // last 15 s
+	bool talking = false;
+	uint64_t talk_start_usec = 0;
+	std::vector<float> talk_audio; // mono, at talk_audio_rate
+	double talk_audio_rate = 48000.0;
+	int talk_request = 0;
+	double last_live_pass = 0.0;
+	std::vector<Node3D *> ghosts;
+	double clear_ghosts_at = -1.0;
+	String model_path;
+
+	// Test injection: --hear=clip.wav plays a clip as if spoken; --aim= moves the crosshair.
+	std::vector<float> inject_audio;
+	double inject_rate = 16000.0;
+	size_t inject_pos = 0;
+	double inject_start = -1.0;
+	std::vector<std::pair<double, Vector3>> aim_script;
 	String pending_say; // --say="..." sends this once at startup (for automated tests)
 	double uptime = 0.0;
 

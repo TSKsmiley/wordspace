@@ -14,12 +14,31 @@ Target hardware is the Valve Steam Frame (standalone, SteamOS on arm64). During 
 - A request goes to Claude with a `<context>` block holding the pointing ray and what it hit, so "there" means where you pointed.
 - Code that Claude writes live at runtime will be GDScript (not yet in milestone 0).
 
-## Milestone 0 (current)
+## MVP: point and say "there" (current)
+
+- **Push to talk:** hold B or Y on either controller, or hold Space in flatscreen. Speech is transcribed on the device with [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
+- **Pointing words** (this, that, there, here, these, those) are matched to where you pointed when you said them: poses of both hands are kept for 15 s and looked up by each word's timestamp, minus 150 ms for reaction time. In VR the pointing hand is the one held further out and steadiest; in flatscreen the crosshair is the pointer.
+- **Ghosts:** each pointing word leaves a ghost controller and ray, live while you talk, so you can see what Claude will get. They fade after Claude acts.
+- Claude gets the transcript plus a `<context>` block with each pointing word's ray and hit.
+
+Get the speech model once: `tools/download_model.sh` (base.en, about 140 MB, into `game/models/`).
+
+### Testing with a synthetic voice
+
+```bash
+tools/make_voice_clip.sh "move this there" /tmp/move.wav   # needs espeak-ng or piper
+godot --path game --xr-mode off -- --flat \
+  --seed-cube=0,0.15,-2 --hear=/tmp/move.wav \
+  --aim="0:0,0.15,-2;0.6:1.5,0,-3"
+```
+
+`--hear=` plays a WAV as if spoken, 2.5 s after start. `--aim=t:x,y,z;...` turns the crosshair to look at a world point at each time (seconds from the start of the clip). `--seed-cube=x,y,z` starts with a green cube.
+
+## Milestone 0
 
 - XR rig with both controllers and pointer rays, a floor, a sky and a status panel.
 - MCP tools: `spawn_cube`, `move_object`, `delete_object`, `list_objects`, `get_user_pose`.
-- Pull a trigger (or press A/X) to send "Put a cube there." with that controller's ray. Voice comes in milestone 1.
-- **Flatscreen mode** for testing without a headset: starts automatically when OpenXR is not running, or force it with `-- --flat`. Right-drag to look, WASD/QE to move, Space points from the crosshair at the centre of the screen.
+- **Flatscreen mode** for testing without a headset: starts automatically when OpenXR is not running, or force it with `-- --flat`. Right-drag to look, WASD/QE to move, the crosshair at the centre of the screen is the pointer.
 
 ## Build
 
@@ -29,7 +48,7 @@ Needs CMake 3.17+, a C++17 compiler, Godot 4.7 and Claude Code (`claude`, logged
 git clone --recursive https://github.com/TSKsmiley/wordspace
 cd wordspace
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
-cmake --build build -j4   # a bare -j compiles all of godot-cpp at once and can run out of RAM
+cmake --build build -j4   # a bare -j compiles everything at once and can run out of RAM
 ```
 
 The library lands in `game/bin/`. Open `game/` in Godot 4.7 and run it, with SteamVR running for VR, or run flatscreen:
@@ -49,5 +68,8 @@ Options after `--`: `--flat` forces flatscreen, `--say="put a cube there"` sends
 | `src/wordspace.cpp` | Root node: XR rig, world, tools, pointing |
 | `src/mcp_server.cpp` | MCP server (Streamable HTTP, JSON responses) |
 | `src/claude_session.cpp` | Runs Claude Code and talks stream-json over pipes |
+| `src/voice.cpp` | Push to talk, pose history, pointing words, ghosts |
+| `src/speech.cpp` | whisper.cpp wrapper with word timestamps |
+| `tools/` | Model download and test voice clip scripts |
 | `game/` | Godot project |
 | `extern/godot-cpp` | Official C++ bindings (submodule, `godot-4.5-stable`, works with 4.7) |

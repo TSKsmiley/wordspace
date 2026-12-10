@@ -1,0 +1,497 @@
+// Push-to-talk voice, pointing words and ghost controllers.
+//
+// While you talk, the app records the poses of both hands and the head every
+// frame. whisper gives each word a start time in the audio, so for every
+// pointing word ("this", "there", ...) we look back to where you were pointing
+// when you said it. Transcription can finish later and the positions stay exact.
+#include "wordspace.h"
+
+#include <godot_cpp/classes/audio_server.hpp>
+#include <godot_cpp/classes/audio_stream_microphone.hpp>
+#include <godot_cpp/classes/box_mesh.hpp>
+#include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/label3d.hpp>
+#include <godot_cpp/classes/mesh_instance3d.hpp>
+#include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/physics_direct_space_state3d.hpp>
+#include <godot_cpp/classes/physics_ray_query_parameters3d.hpp>
+#include <godot_cpp/classes/project_settings.hpp>
+#include <godot_cpp/classes/sphere_mesh.hpp>
+#include <godot_cpp/classes/standard_material3d.hpp>
+#include <godot_cpp/classes/time.hpp>
+#include <godot_cpp/classes/world3d.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <cstring>
+
+using nlohmann::json;
+
+namespace godot {
+
+namespace {
+
+const uint64_t POSE_HISTORY_USEC = 15'000'000;
+const int64_t REACTION_USEC = 150'000; // people point a little before the word
+const double LIVE_PASS_SECONDS = 0.5;
+
+std::string to_std_v(const String &s) {
+	CharString cs = s.utf8();
+	return std::string(cs.get_data(), cs.length());
+}
+
+json vjson(const Vector3 &v) {
+	return json::array({ v.x, v.y, v.z });
+}
+
+bool is_pointing_word(const std::string &raw, std::string &clean) {
+	clean.clear();
+	for (char c : raw) {
+		if (std::isalpha((unsigned char)c)) {
+			clean += (char)std::tolower((unsigned char)c);
+		}
+	}
+	static const char *words[] = { "this", "that", "there", "here", "these", "those" };
+	for (const char *w : words) {
+		if (clean == w) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// Reads a 16-bit PCM WAV file into mono floats.
+bool load_wav_mono(const String &path, std::vector<float> &out, double &rate, String &error) {
+	PackedByteArray bytes = FileAccess::get_file_as_bytes(path);
+	const uint8_t *d = bytes.ptr();
+	const int64_t n = bytes.size();
+	auto u32 = [&](int64_t o) { return (uint32_t)d[o] | ((uint32_t)d[o + 1] << 8) | ((uint32_t)d[o + 2] << 16) | ((uint32_t)d[o + 3] << 24); };
+	auto u16 = [&](int64_t o) { return (uint16_t)(d[o] | (d[o + 1] << 8)); };
+	if (n < 44 || memcmp(d, "RIFF", 4) != 0 || memcmp(d + 8, "WAVE", 4) != 0) {
+		error = "not a WAV file: " + path;
+		return false;
+	}
+	int channels = 0, bits = 0;
+	int64_t o = 12;
+	while (o + 8 <= n) {
+		uint32_t size = u32(o + 4);
+		if (memcmp(d + o, "fmt ", 4) == 0) {
+			if (u16(o + 8) != 1) {
+				error = "WAV must be PCM";
+				return false;
+			}
+			channels = u16(o + 10);
+			rate = u32(o + 12);
+			bits = u16(o + 22);
+		} else if (memcmp(d + o, "data", 4) == 0) {
+			if (bits != 16 || channels < 1) {
+				error = "WAV must be 16-bit";
+				return false;
+			}
+			int64_t end = std::min<int64_t>(n, o + 8 + (int64_t)size);
+			for (int64_t p = o + 8; p + 2 * channels <= end; p += 2 * channels) {
+				float sum = 0.0f;
+				for (int c = 0; c < channels; c++) {
+					sum += (int16_t)u16(p + 2 * c) / 32768.0f;
+				}
+				out.push_back(sum / channels);
+			}
+			return true;
+		}
+		o += 8 + size + (size & 1);
+	}
+	error = "WAV has no data chunk";
+	return false;
+}
+
+} // namespace
+
+void Wordspace::setup_voice() {
+	PackedStringArray args = OS::get_singleton()->get_cmdline_user_args();
+	String hear_path;
+	for (const String &a : args) {
+		if (a.begins_with("--model=")) {
+			model_path = a.substr(8);
+		} else if (a.begins_with("--hear=")) {
+			hear_path = a.substr(7);
+		} else if (a.begins_with("--aim=")) {
+			// --aim=t:x,y,z;t:x,y,z  (seconds from the start of the clip, world point to look at)
+			PackedStringArray steps = a.substr(6).split(";", false);
+			for (const String &step : steps) {
+				PackedStringArray tp = step.split(":");
+				if (tp.size() != 2) {
+					continue;
+				}
+				PackedStringArray xyz = tp[1].split(",");
+				if (xyz.size() == 3) {
+					aim_script.push_back({ tp[0].to_float(), Vector3(xyz[0].to_float(), xyz[1].to_float(), xyz[2].to_float()) });
+				}
+			}
+		}
+	}
+
+	// Model: --model=, then user://models/, then the project's models/ folder.
+	if (model_path.is_empty()) {
+		ProjectSettings *ps = ProjectSettings::get_singleton();
+		String candidates[] = { ps->globalize_path("user://models/ggml-base.en.bin"), ps->globalize_path("res://models/ggml-base.en.bin") };
+		for (const String &c : candidates) {
+			if (FileAccess::file_exists(c)) {
+				model_path = c;
+				break;
+			}
+		}
+	}
+	std::string err;
+	if (model_path.is_empty() || !speech.load_model(to_std_v(model_path), err)) {
+		UtilityFunctions::push_warning("[wordspace] Voice is off: no whisper model. Run tools/download_model.sh. " + String(err.c_str()));
+	} else {
+		UtilityFunctions::print("[wordspace] Whisper model loaded: ", model_path);
+	}
+
+	if (!hear_path.is_empty()) {
+		String e;
+		if (load_wav_mono(hear_path, inject_audio, inject_rate, e)) {
+			UtilityFunctions::print(vformat("[wordspace] Will play %s (%.1f s) as speech.", hear_path, inject_audio.size() / inject_rate));
+		} else {
+			UtilityFunctions::push_error("[wordspace] " + e);
+		}
+		return; // no live mic while testing with a clip
+	}
+
+	// Microphone: AudioStreamMicrophone -> muted bus with a capture effect.
+	AudioServer *as = AudioServer::get_singleton();
+	int bus = as->get_bus_count();
+	as->add_bus(bus);
+	as->set_bus_name(bus, "WordspaceMic");
+	mic_capture.instantiate();
+	mic_capture->set_buffer_length(2.0);
+	as->add_bus_effect(bus, mic_capture);
+	as->set_bus_mute(bus, true);
+	mic_rate = as->get_mix_rate();
+
+	mic_player = memnew(AudioStreamPlayer);
+	Ref<AudioStreamMicrophone> mic;
+	mic.instantiate();
+	mic_player->set_stream(mic);
+	mic_player->set_bus("WordspaceMic");
+	add_child(mic_player);
+	mic_player->play();
+}
+
+void Wordspace::record_pose() {
+	PoseSample s;
+	s.t_usec = Time::get_singleton()->get_ticks_usec();
+	s.head = camera->get_global_transform();
+	s.left = left_hand->get_global_transform();
+	s.right = right_hand->get_global_transform();
+	poses.push_back(s);
+	while (!poses.empty() && s.t_usec - poses.front().t_usec > POSE_HISTORY_USEC) {
+		poses.pop_front();
+	}
+}
+
+const Wordspace::PoseSample *Wordspace::pose_at(uint64_t p_t_usec) const {
+	if (poses.empty()) {
+		return nullptr;
+	}
+	auto it = std::lower_bound(poses.begin(), poses.end(), p_t_usec,
+			[](const PoseSample &a, uint64_t t) { return a.t_usec < t; });
+	if (it == poses.end()) {
+		return &poses.back();
+	}
+	if (it != poses.begin()) {
+		auto prev = std::prev(it);
+		if (p_t_usec - prev->t_usec < it->t_usec - p_t_usec) {
+			return &*prev;
+		}
+	}
+	return &*it;
+}
+
+void Wordspace::apply_aim_script(double p_t) {
+	if (aim_script.empty() || xr_active) {
+		return;
+	}
+	const Vector3 *target = nullptr;
+	for (const auto &step : aim_script) {
+		if (step.first <= p_t) {
+			target = &step.second;
+		}
+	}
+	if (target) {
+		camera->look_at(*target, Vector3(0, 1, 0));
+	}
+}
+
+void Wordspace::update_voice(double p_delta) {
+	// Test clip: start 2.5 s after launch and feed it in real time, like a voice.
+	if (!inject_audio.empty()) {
+		if (inject_start < 0.0 && uptime > 2.5) {
+			inject_start = uptime;
+			talk_audio_rate = inject_rate;
+			talk_begin();
+		}
+		if (inject_start >= 0.0) {
+			apply_aim_script(uptime - inject_start);
+			if (talking) {
+				size_t until = std::min(inject_audio.size(), (size_t)((uptime - inject_start) * inject_rate));
+				for (; inject_pos < until; inject_pos++) {
+					talk_audio.push_back(inject_audio[inject_pos]);
+				}
+				if (inject_pos >= inject_audio.size()) {
+					inject_audio.clear();
+					talk_end();
+				}
+			}
+		}
+	}
+
+	// Live microphone.
+	if (mic_capture.is_valid()) {
+		int n = mic_capture->get_frames_available();
+		if (talking && inject_audio.empty()) {
+			PackedVector2Array frames = mic_capture->get_buffer(n);
+			for (int i = 0; i < frames.size(); i++) {
+				talk_audio.push_back(0.5f * (frames[i].x + frames[i].y));
+			}
+		} else if (n > 0) {
+			mic_capture->clear_buffer();
+		}
+	}
+
+	// Live passes while talking, so ghosts appear as you speak.
+	if (talking && speech.is_loaded() && !speech.is_busy() && uptime - last_live_pass > LIVE_PASS_SECONDS &&
+			talk_audio.size() > talk_audio_rate * 0.6) {
+		last_live_pass = uptime;
+		speech.submit(talk_request, wordspace::resample_to_16k(talk_audio, talk_audio_rate), false);
+	}
+
+	for (const wordspace::Transcript &t : speech.take_results()) {
+		if (t.request_id == talk_request) {
+			on_transcript(t);
+		}
+	}
+
+	if (clear_ghosts_at >= 0.0 && uptime > clear_ghosts_at) {
+		clear_ghosts();
+		clear_ghosts_at = -1.0;
+	}
+}
+
+void Wordspace::talk_begin() {
+	if (talking) {
+		return;
+	}
+	talking = true;
+	talk_start_usec = Time::get_singleton()->get_ticks_usec();
+	if (inject_audio.empty()) {
+		talk_audio_rate = mic_rate;
+	}
+	talk_audio.clear();
+	talk_request++;
+	last_live_pass = uptime;
+	clear_ghosts();
+	clear_ghosts_at = -1.0;
+	if (mic_capture.is_valid()) {
+		mic_capture->clear_buffer();
+	}
+	set_status(speech.is_loaded() ? "Listening..." : "Voice is off: no whisper model (see README)");
+}
+
+void Wordspace::talk_end() {
+	if (!talking) {
+		return;
+	}
+	talking = false;
+	if (!speech.is_loaded()) {
+		return;
+	}
+	if (talk_audio.size() < talk_audio_rate * 0.3) {
+		set_status("Too short, hold the button while you speak");
+		return;
+	}
+	speech.submit(talk_request, wordspace::resample_to_16k(talk_audio, talk_audio_rate), true);
+	set_status("Transcribing...");
+}
+
+Wordspace::PointingRay Wordspace::cast_ray(const String &p_source, const Transform3D &p_xform) const {
+	PointingRay r;
+	r.source = p_source;
+	r.origin = p_xform.origin;
+	r.dir = (-p_xform.basis.get_column(2)).normalized();
+	Ref<PhysicsRayQueryParameters3D> q = PhysicsRayQueryParameters3D::create(r.origin, r.origin + r.dir * 50.0);
+	Dictionary hit = const_cast<Wordspace *>(this)->get_world_3d()->get_direct_space_state()->intersect_ray(q);
+	if (!hit.is_empty()) {
+		r.hit = true;
+		r.point = hit["position"];
+		r.normal = hit["normal"];
+		Node *n = Object::cast_to<Node>((Object *)hit["collider"]);
+		r.object_id = n ? String(n->get_name()) : String();
+	}
+	return r;
+}
+
+json Wordspace::pointing_json(const PointingRay &p_ray) const {
+	json hit = nullptr;
+	if (p_ray.hit) {
+		hit = {
+			{ "point", vjson(p_ray.point) },
+			{ "normal", vjson(p_ray.normal) },
+			{ "object_id", to_std_v(p_ray.object_id) },
+			{ "distance", (p_ray.point - p_ray.origin).length() },
+		};
+	}
+	return { { "source", to_std_v(p_ray.source) }, { "ray", { { "origin", vjson(p_ray.origin) }, { "direction", vjson(p_ray.dir) } } }, { "hit", hit } };
+}
+
+void Wordspace::on_transcript(const wordspace::Transcript &p_t) {
+	struct Found {
+		int index;
+		std::string word;
+		double t0;
+		PointingRay ray;
+		bool has_alt = false;
+		PointingRay alt;
+		double confidence = 1.0;
+	};
+	std::vector<Found> found;
+
+	for (int i = 0; i < (int)p_t.words.size(); i++) {
+		std::string clean;
+		if (!is_pointing_word(p_t.words[i].text, clean)) {
+			continue;
+		}
+		int64_t t = (int64_t)talk_start_usec + (int64_t)(p_t.words[i].t0 * 1e6) - REACTION_USEC;
+		const PoseSample *s = pose_at((uint64_t)std::max<int64_t>(0, t));
+		if (!s) {
+			continue;
+		}
+		Found f{ i, clean, p_t.words[i].t0 };
+		if (!xr_active) {
+			f.ray = cast_ray("crosshair", s->head);
+		} else {
+			// Which hand is pointing: the one held further out in front of the head and
+			// steadiest around the word.
+			Vector3 head_fwd = -s->head.basis.get_column(2);
+			const PoseSample *before = pose_at((uint64_t)std::max<int64_t>(0, t - 100'000));
+			const PoseSample *after = pose_at((uint64_t)(t + 100'000));
+			auto score = [&](const Transform3D PoseSample::*hand) {
+				double reach = (double)head_fwd.dot((s->*hand).origin - s->head.origin);
+				double turn = 0.0;
+				if (before && after) {
+					turn = (double)(-(before->*hand).basis.get_column(2)).angle_to(-(after->*hand).basis.get_column(2)) / 0.2;
+				}
+				return reach - 0.05 * turn;
+			};
+			double l = score(&PoseSample::left), r = score(&PoseSample::right);
+			bool right_points = r >= l;
+			f.ray = cast_ray(right_points ? "right_hand" : "left_hand", right_points ? s->right : s->left);
+			f.alt = cast_ray(right_points ? "left_hand" : "right_hand", right_points ? s->left : s->right);
+			f.has_alt = true;
+			f.confidence = std::clamp(0.5 + std::abs(r - l) * 2.0, 0.5, 1.0);
+		}
+		found.push_back(f);
+	}
+
+	clear_ghosts();
+	for (const Found &f : found) {
+		add_ghost(f.ray, String(f.word.c_str()));
+	}
+
+	String text = String::utf8(p_t.text.c_str());
+	UtilityFunctions::print(vformat("[voice] %s pass in %.2f s: \"%s\" (%d pointing words)", p_t.is_final ? "final" : "live", p_t.seconds, text, (int)found.size()));
+	if (!p_t.is_final) {
+		set_status("\"" + text + "\"");
+		return;
+	}
+	if (p_t.text.empty()) {
+		set_status("I didn't catch that");
+		return;
+	}
+
+	json pointing = json::array();
+	for (const Found &f : found) {
+		json entry = pointing_json(f.ray);
+		entry["word"] = f.word;
+		entry["word_index"] = f.index;
+		entry["t_ms"] = (int)(f.t0 * 1000.0);
+		entry["confidence"] = f.confidence;
+		if (f.has_alt) {
+			entry["other_hand"] = pointing_json(f.alt);
+		}
+		pointing.push_back(entry);
+	}
+	send_with_context(text, pointing);
+}
+
+void Wordspace::clear_ghosts() {
+	for (Node3D *g : ghosts) {
+		if (g && g->is_inside_tree()) {
+			g->queue_free();
+		}
+	}
+	ghosts.clear();
+}
+
+void Wordspace::add_ghost(const PointingRay &p_ray, const String &p_word) {
+	Node3D *ghost = memnew(Node3D);
+	ghost->set_name("Ghost");
+	add_child(ghost);
+
+	Vector3 up = std::abs(p_ray.dir.y) > 0.99f ? Vector3(0, 0, 1) : Vector3(0, 1, 0);
+	ghost->set_global_transform(Transform3D(Basis::looking_at(p_ray.dir, up), p_ray.origin));
+
+	Ref<StandardMaterial3D> mat;
+	mat.instantiate();
+	mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+	mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+	mat->set_albedo(Color(1.0, 0.85, 0.3, 0.55));
+
+	// The ghost controller (in flatscreen this sits at the camera, so it is skipped).
+	if (p_ray.source != "crosshair") {
+		MeshInstance3D *body = memnew(MeshInstance3D);
+		Ref<BoxMesh> bm;
+		bm.instantiate();
+		bm->set_size(Vector3(0.05, 0.03, 0.14));
+		body->set_mesh(bm);
+		body->set_material_override(mat);
+		body->set_position(Vector3(0, 0, 0.05));
+		ghost->add_child(body);
+	}
+
+	float length = p_ray.hit ? (p_ray.point - p_ray.origin).length() : 2.0f;
+	MeshInstance3D *line = memnew(MeshInstance3D);
+	Ref<BoxMesh> lm;
+	lm.instantiate();
+	lm->set_size(Vector3(0.006, 0.006, length));
+	line->set_mesh(lm);
+	line->set_material_override(mat);
+	line->set_position(Vector3(0, 0, -length * 0.5f));
+	ghost->add_child(line);
+
+	Vector3 end = p_ray.hit ? p_ray.point : p_ray.origin + p_ray.dir * 2.0f;
+	MeshInstance3D *dot = memnew(MeshInstance3D);
+	Ref<SphereMesh> sm;
+	sm.instantiate();
+	sm->set_radius(0.03);
+	sm->set_height(0.06);
+	dot->set_mesh(sm);
+	dot->set_material_override(mat);
+	ghost->add_child(dot);
+	dot->set_global_position(end);
+
+	Label3D *label = memnew(Label3D);
+	label->set_text(p_word);
+	label->set_billboard_mode(BaseMaterial3D::BILLBOARD_ENABLED);
+	label->set_pixel_size(0.002);
+	label->set_font_size(48);
+	label->set_modulate(Color(1.0, 0.9, 0.5));
+	ghost->add_child(label);
+	label->set_global_position(end + Vector3(0, 0.12, 0));
+
+	ghosts.push_back(ghost);
+}
+
+} // namespace godot

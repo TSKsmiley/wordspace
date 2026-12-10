@@ -32,6 +32,8 @@
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include <cmath>
+
 using nlohmann::json;
 using wordspace::ToolResult;
 
@@ -94,6 +96,7 @@ void Wordspace::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_claude_path"), &Wordspace::get_claude_path);
 	ClassDB::bind_method(D_METHOD("send_request", "text", "ray_origin", "ray_dir", "hand"), &Wordspace::send_request);
 	ClassDB::bind_method(D_METHOD("on_controller_button", "name", "hand"), &Wordspace::on_controller_button);
+	ClassDB::bind_method(D_METHOD("on_controller_button_released", "name", "hand"), &Wordspace::on_controller_button_released);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "mcp_port"), "set_mcp_port", "get_mcp_port");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "claude_path"), "set_claude_path", "get_claude_path");
 	ADD_SIGNAL(MethodInfo("claude_event", PropertyInfo(Variant::DICTIONARY, "event")));
@@ -120,13 +123,23 @@ void Wordspace::_ready() {
 	if (xr_active) {
 		get_viewport()->set_use_xr(true);
 	} else {
-		UtilityFunctions::print("[wordspace] Flatscreen mode: right-drag to look, WASD/QE to move, Space = point with the crosshair.");
+		UtilityFunctions::print("[wordspace] Flatscreen mode: right-drag to look, WASD/QE to move, hold Space to talk; the crosshair is your pointer.");
 	}
 
 	build_rig();
 	build_world();
 	start_mcp();
 	start_claude();
+	setup_voice();
+	for (const String &a : user_args) {
+		if (a.begins_with("--seed-cube=")) {
+			// Test helper: start with a cube in the world, e.g. --seed-cube=0,0.15,-2
+			PackedStringArray xyz = a.substr(12).split(",");
+			if (xyz.size() == 3) {
+				handle_tool("spawn_cube", { { "position", { xyz[0].to_float(), xyz[1].to_float(), xyz[2].to_float() } }, { "color", "green" } });
+			}
+		}
+	}
 	set_process(true);
 	set_process_unhandled_input(true);
 }
@@ -171,6 +184,7 @@ void Wordspace::build_rig() {
 		c->add_child(ray);
 
 		c->connect("button_pressed", Callable(this, "on_controller_button").bind(String(tracker)));
+		c->connect("button_released", Callable(this, "on_controller_button_released").bind(String(tracker)));
 		return c;
 	};
 	left_hand = make_hand("LeftHand", "left_hand");
@@ -308,7 +322,7 @@ void Wordspace::start_claude() {
 		return;
 	}
 	UtilityFunctions::print("[wordspace] Claude Code started: " + program);
-	set_status(xr_active ? "Ready. Point and pull a trigger to place a cube." : "Ready. Aim the crosshair and press Space to place a cube.");
+	set_status(xr_active ? "Ready. Hold B or Y, point, and speak." : "Ready. Hold Space, aim the crosshair, and speak.");
 }
 
 void Wordspace::_process(double p_delta) {
@@ -333,6 +347,8 @@ void Wordspace::_process(double p_delta) {
 		}
 	}
 	mcp.drain([this](const std::string &name, const json &args) { return handle_tool(name, args); });
+	record_pose();
+	update_voice(p_delta);
 	poll_claude();
 }
 
@@ -368,6 +384,7 @@ void Wordspace::poll_claude() {
 			}
 		} else if (type == "result") {
 			UtilityFunctions::print("[claude] turn done in ", ev.get("duration_ms", 0), " ms, error: ", ev.get("is_error", false));
+			clear_ghosts_at = uptime + 1.5;
 		}
 	}
 }
@@ -379,12 +396,16 @@ void Wordspace::set_status(const String &p_text) {
 }
 
 void Wordspace::on_controller_button(const String &p_name, const String &p_hand) {
-	if (p_name != "trigger_click" && p_name != "ax_button") {
-		return;
+	// Push to talk: hold B or Y on either controller.
+	if (p_name == "by_button") {
+		talk_begin();
 	}
-	XRController3D *c = p_hand == "left_hand" ? left_hand : right_hand;
-	Transform3D t = c->get_global_transform();
-	send_request("Put a cube there.", t.origin, -t.basis.get_column(2), p_hand);
+}
+
+void Wordspace::on_controller_button_released(const String &p_name, const String &p_hand) {
+	if (p_name == "by_button") {
+		talk_end();
+	}
 }
 
 void Wordspace::_unhandled_input(const Ref<InputEvent> &p_event) {
@@ -399,49 +420,37 @@ void Wordspace::_unhandled_input(const Ref<InputEvent> &p_event) {
 		}
 	}
 	const InputEventKey *key = Object::cast_to<InputEventKey>(p_event.ptr());
-	if (key && key->is_pressed() && !key->is_echo() && key->get_keycode() == KEY_SPACE) {
-		Transform3D t = camera->get_global_transform();
-		send_request("Put a cube there.", t.origin, -t.basis.get_column(2), "head");
+	// Flatscreen push to talk: hold Space; the crosshair is your pointer.
+	if (key && !key->is_echo() && key->get_keycode() == KEY_SPACE) {
+		if (key->is_pressed()) {
+			talk_begin();
+		} else {
+			talk_end();
+		}
 	}
 }
 
 void Wordspace::send_request(const String &p_text, const Vector3 &p_ray_origin, const Vector3 &p_ray_dir, const String &p_hand) {
-	Vector3 dir = p_ray_dir.normalized();
-	json hit = nullptr;
+	Vector3 up = std::abs(p_ray_dir.normalized().y) > 0.99f ? Vector3(0, 0, 1) : Vector3(0, 1, 0);
+	PointingRay ray = cast_ray(p_hand, Transform3D(Basis::looking_at(p_ray_dir.normalized(), up), p_ray_origin));
+	json entry = pointing_json(ray);
+	entry["word"] = "there";
+	send_with_context(p_text, json::array({ entry }));
+}
 
-	Ref<PhysicsRayQueryParameters3D> q = PhysicsRayQueryParameters3D::create(p_ray_origin, p_ray_origin + dir * 50.0);
-	Dictionary r = get_world_3d()->get_direct_space_state()->intersect_ray(q);
-	if (!r.is_empty()) {
-		Vector3 point = r["position"];
-		Vector3 normal = r["normal"];
-		Object *collider = r["collider"];
-		Node *n = Object::cast_to<Node>(collider);
-		hit = {
-			{ "point", vec_json(point) },
-			{ "normal", vec_json(normal) },
-			{ "object_id", n ? to_std(String(n->get_name())) : "" },
-			{ "distance", (point - p_ray_origin).length() },
-		};
-	}
-
+void Wordspace::send_with_context(const String &p_text, const json &p_pointing) {
 	Transform3D head = camera->get_global_transform();
 	json context = {
-		{ "pointing", json::array({ {
-							  { "word", "there" },
-							  { "hand", to_std(p_hand) },
-							  { "ray", { { "origin", vec_json(p_ray_origin) }, { "direction", vec_json(dir) } } },
-							  { "hit", hit },
-					  } }) },
+		{ "pointing", p_pointing },
 		{ "head", { { "position", vec_json(head.origin) }, { "forward", vec_json(-head.basis.get_column(2)) } } },
 	};
-
 	std::string text = to_std(p_text) + "\n\n<context>" + context.dump() + "</context>";
 	UtilityFunctions::print("[wordspace] -> claude: ", to_godot(text));
 	if (!claude.send_user_text(text)) {
 		set_status("Claude Code is not running");
 		return;
 	}
-	set_status("Thinking...");
+	set_status("\"" + p_text + "\"\nThinking...");
 }
 
 json Wordspace::tool_definitions() const {

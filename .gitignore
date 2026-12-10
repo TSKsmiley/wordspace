@@ -27,3 +27,6 @@ build/
 game/bin/*.so
 game/.godot/
 
+
+game/models/*.bin
+*.wav
