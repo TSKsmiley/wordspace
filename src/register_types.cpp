@@ -1,5 +1,7 @@
 #include "register_types.h"
 
+#include "behavior.h"
+#include "behavior_host.h"
 #include "wordspace.h"
 
 #include <gdextension_interface.h>
@@ -12,6 +14,8 @@ void initialize_wordspace_module(ModuleInitializationLevel p_level) {
 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
 		return;
 	}
+	GDREGISTER_CLASS(Behavior);
+	GDREGISTER_CLASS(BehaviorErrorLogger);
 	GDREGISTER_CLASS(Wordspace);
 }
 

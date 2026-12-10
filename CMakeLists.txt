@@ -56,7 +56,10 @@ add_library(wordspace SHARED
     src/mcp_server.cpp
     src/claude_session.cpp
     src/speech.cpp
-    src/voice.cpp)
+    src/voice.cpp
+    src/behavior.cpp
+    src/behavior_host.cpp
+    src/script_check.cpp)
 
 target_link_libraries(wordspace PRIVATE godot-cpp httplib::httplib nlohmann_json::nlohmann_json whisper)
 
@@ -72,3 +75,13 @@ set_target_properties(wordspace PROPERTIES
     LIBRARY_OUTPUT_DIRECTORY "$<1:${OUTPUT_DIR}>"
     PREFIX "lib"
     OUTPUT_NAME "wordspace${GODOTCPP_SUFFIX}")
+
+# Unit test for the behavior script checker (plain C++, no engine): ctest or build/script_check_test
+option(WORDSPACE_TESTS "Build unit tests" OFF)
+if(WORDSPACE_TESTS)
+    enable_testing()
+    add_executable(script_check_test tests/script_check_test.cpp src/script_check.cpp)
+    target_include_directories(script_check_test PRIVATE src)
+    set_target_properties(script_check_test PROPERTIES CXX_STANDARD 17)
+    add_test(NAME script_check COMMAND script_check_test)
+endif()

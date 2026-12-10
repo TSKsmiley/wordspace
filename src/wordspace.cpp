@@ -91,6 +91,7 @@ Wordspace::Wordspace() = default;
 Wordspace::~Wordspace() {
 	claude.stop();
 	mcp.stop();
+	behaviors.shutdown();
 }
 
 void Wordspace::_bind_methods() {
@@ -118,6 +119,8 @@ void Wordspace::_ready() {
 	for (const String &a : user_args) {
 		if (a.begins_with("--claude=")) {
 			claude_path = a.substr(9); // e.g. a different Claude Code install
+		} else if (a.begins_with("--port=")) {
+			mcp_port = a.substr(7).to_int(); // MCP server port, default 7878
 		} else if (a.begins_with("--say=")) {
 			pending_say = a.substr(6); // test request, pointed from the camera
 		}
@@ -132,6 +135,7 @@ void Wordspace::_ready() {
 
 	build_rig();
 	build_world();
+	behaviors.setup({ this, objects_root, camera, left_hand, right_hand, [this](const String &t) { set_status(t); } }, "user://worlds/default");
 	start_mcp();
 	start_claude();
 	setup_voice();
@@ -151,6 +155,7 @@ void Wordspace::_ready() {
 void Wordspace::_exit_tree() {
 	claude.stop();
 	mcp.stop();
+	behaviors.shutdown();
 }
 
 void Wordspace::build_rig() {
@@ -302,6 +307,9 @@ void Wordspace::start_claude() {
 	for (const json &t : tool_definitions()) {
 		allowed.push_back("mcp__wordspace__" + t["name"].get<std::string>());
 	}
+	for (const std::string &rule : BehaviorHost::allowed_tools()) {
+		allowed.push_back(rule); // Claude writes behavior scripts under behaviors/
+	}
 	std::string allowed_csv;
 	for (size_t i = 0; i < allowed.size(); i++) {
 		allowed_csv += (i ? "," : "") + allowed[i];
@@ -316,7 +324,7 @@ void Wordspace::start_claude() {
 		"--strict-mcp-config",
 		"--allowedTools", allowed_csv,
 		"--disallowedTools", "Bash",
-		"--append-system-prompt", SYSTEM_PROMPT,
+		"--append-system-prompt", std::string(SYSTEM_PROMPT) + BehaviorHost::system_prompt(),
 	};
 
 	std::string error;
@@ -350,7 +358,10 @@ void Wordspace::_process(double p_delta) {
 			camera->translate(move.normalized() * 2.5 * p_delta);
 		}
 	}
-	mcp.drain([this](const std::string &name, const json &args) { return handle_tool(name, args); });
+	mcp.drain([this](const std::string &name, const json &args) {
+		return behaviors.run_tool(name, args, [&]() { return handle_tool(name, args); });
+	});
+	behaviors.process(p_delta);
 	record_pose();
 	update_voice(p_delta);
 	poll_claude();
@@ -389,6 +400,7 @@ void Wordspace::poll_claude() {
 		} else if (type == "result") {
 			UtilityFunctions::print("[claude] turn done in ", ev.get("duration_ms", 0), " ms, error: ", ev.get("is_error", false));
 			clear_ghosts_at = uptime + 1.5;
+			behaviors.end_turn();
 		}
 	}
 }
@@ -448,6 +460,11 @@ void Wordspace::send_with_context(const String &p_text, const json &p_pointing) 
 		{ "pointing", p_pointing },
 		{ "head", { { "position", vec_json(head.origin) }, { "forward", vec_json(-head.basis.get_column(2)) } } },
 	};
+	json behavior_events = behaviors.take_unseen_events();
+	if (!behavior_events.empty()) {
+		context["behavior_events"] = behavior_events;
+	}
+	behaviors.begin_turn(p_text);
 	std::string text = to_std(p_text) + "\n\n<context>" + context.dump() + "</context>";
 	UtilityFunctions::print("[wordspace] -> claude: ", to_godot(text));
 	if (!claude.send_user_text(text)) {
@@ -458,7 +475,7 @@ void Wordspace::send_with_context(const String &p_text, const json &p_pointing) 
 }
 
 json Wordspace::tool_definitions() const {
-	return json::array({
+	json tools = json::array({
 			{ { "name", "spawn_cube" },
 					{ "description", "Create a cube in the world. Returns its id." },
 					{ "inputSchema", { { "type", "object" },
@@ -483,6 +500,10 @@ json Wordspace::tool_definitions() const {
 					{ "description", "Where the user's head and hands are right now." },
 					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
 	});
+	for (const json &t : behaviors.tool_definitions()) {
+		tools.push_back(t);
+	}
+	return tools;
 }
 
 Node3D *Wordspace::find_object(const String &p_id) const {
