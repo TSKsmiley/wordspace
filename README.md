@@ -70,7 +70,7 @@ cmake -S . -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=cmake/aarch64-linux-gnu.cmake -
 cmake --build build-arm64 -j4
 ```
 
-This gives `game/bin/libwordspace.linux.template_release.arm64.so` with speech on the CPU. Running it on the headset is not tested yet.
+This gives `game/bin/libwordspace.linux.template_debug.arm64.so` with speech on the CPU (add `-DGODOTCPP_TARGET=template_release` for the release library). Running it on the headset is not tested yet.
 
 ## Layout
 
