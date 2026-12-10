@@ -168,6 +168,10 @@ Transcript SpeechRecognizer::run(int request_id, const std::vector<float> &pcm, 
 	// it repeated itself) it decodes the whole clip again at higher temperatures,
 	// which is what turned a 0.1 s pass into 5.7 s. We clean up repeats ourselves.
 	p.temperature_inc = 0.0f;
+	// Cap the tokens per pass at a generous rate for the clip's length. A pass that
+	// starts repeating itself ("Put an arm to. Put an...") otherwise decodes up to
+	// ~220 tokens, which was the 1.6 s live pass.
+	p.max_tokens = (int)(spoken_seconds * 8.0) + 8;
 
 	auto start = std::chrono::steady_clock::now();
 	if (whisper_full(ctx, p, audio.data(), (int)audio.size()) != 0) {
