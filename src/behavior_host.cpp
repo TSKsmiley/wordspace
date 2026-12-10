@@ -16,6 +16,9 @@
 #include <set>
 
 #include <godot_cpp/classes/dir_access.hpp>
+#include <godot_cpp/classes/directional_light3d.hpp>
+#include <godot_cpp/classes/environment.hpp>
+#include <godot_cpp/classes/world_environment.hpp>
 #include <godot_cpp/classes/input.hpp>
 #include <godot_cpp/classes/physics_direct_space_state3d.hpp>
 #include <godot_cpp/classes/physics_ray_query_parameters3d.hpp>
@@ -1232,6 +1235,40 @@ void BehaviorHost::free_snapshot(Snapshot &p_s) {
 	p_s.files.clear();
 }
 
+// Copies saved storage properties onto a live scenery node (and its Environment), leaving
+// out the ones the graphics settings own.
+static bool graphics_owned(const String &p_name) {
+	static const char *prefixes[] = { "sdfgi_", "ssao_", "ssil_", "ssr_", "glow_", "volumetric_fog_", "tonemap_", "shadow_" };
+	for (const char *p : prefixes) {
+		if (p_name.begins_with(p)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static void copy_storage_properties(Object *p_from, Object *p_to, bool p_skip_environment) {
+	TypedArray<Dictionary> props = p_from->get_property_list();
+	for (int i = 0; i < props.size(); i++) {
+		Dictionary d = props[i];
+		String name = d["name"];
+		if (!(int(d["usage"]) & PROPERTY_USAGE_STORAGE) || graphics_owned(name) || name == "script" || name == "name" ||
+				(p_skip_environment && name == "environment")) {
+			continue;
+		}
+		p_to->set(name, p_from->get(name));
+	}
+}
+
+void BehaviorHost::copy_scenery_properties(Node *p_saved, Node *p_live) {
+	copy_storage_properties(p_saved, p_live, true);
+	WorldEnvironment *we_saved = Object::cast_to<WorldEnvironment>(p_saved);
+	WorldEnvironment *we_live = Object::cast_to<WorldEnvironment>(p_live);
+	if (we_saved && we_live && we_saved->get_environment().is_valid() && we_live->get_environment().is_valid()) {
+		copy_storage_properties(we_saved->get_environment().ptr(), we_live->get_environment().ptr(), false);
+	}
+}
+
 void BehaviorHost::restore(Snapshot &p_s) {
 	auto swap_children = [](Node *live, Node *saved) {
 		if (!live || !saved) {
@@ -1252,18 +1289,46 @@ void BehaviorHost::restore(Snapshot &p_s) {
 	swap_children(world_root, p_s.world);
 
 	// Scenery: drop what is there now (including anything made since), put the saved nodes back in place.
+	// The WorldEnvironment (and its Environment) and the sun stay: graphics settings hold pointers to
+	// them, so the saved properties are copied into the live ones instead.
 	if (links.root) {
+		auto keep_live = [](Node *n) {
+			return Object::cast_to<WorldEnvironment>(n) || Object::cast_to<DirectionalLight3D>(n);
+		};
+		std::map<String, Node *> live_kept;
 		for (int i = links.root->get_child_count() - 1; i >= 0; i--) {
 			Node *c = links.root->get_child(i);
-			if (c->has_meta("wordspace_scenery")) {
+			if (!c->has_meta("wordspace_scenery")) {
+				continue;
+			}
+			if (keep_live(c)) {
+				live_kept[c->get_name()] = c;
+			} else {
 				links.root->remove_child(c);
 				c->queue_free();
 			}
 		}
 		for (auto &sc : p_s.scenery) {
-			links.root->add_child(sc.second);
-			links.root->move_child(sc.second, MIN(sc.first, links.root->get_child_count() - 1));
+			Node *saved = sc.second;
+			auto it = live_kept.find(saved->get_name());
+			if (it != live_kept.end() && it->second->get_class() == saved->get_class()) {
+				copy_scenery_properties(saved, it->second);
+				live_kept.erase(it);
+				continue; // the snapshot copy is freed with the snapshot
+			}
+			links.root->add_child(saved);
+			links.root->move_child(saved, MIN(sc.first, links.root->get_child_count() - 1));
 			sc.second = nullptr;
+		}
+		// A kept node that wasn't in the snapshot was made since: remove it.
+		for (auto &kv : live_kept) {
+			links.root->remove_child(kv.second);
+			kv.second->queue_free();
+		}
+		for (auto &sc : p_s.scenery) {
+			if (sc.second) {
+				memdelete(sc.second);
+			}
 		}
 		p_s.scenery.clear();
 	}
