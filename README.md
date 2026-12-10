@@ -88,6 +88,20 @@ Test them without a headset or Claude (needs `curl`, `jq`, and a display or `xvf
 tools/test_world_tools.sh /path/to/godot   # SKIP_NET=1 skips the model download
 ```
 
+## Mixed reality: passthrough and a ruler for your real room
+
+Say "turn on passthrough" and the virtual sky and floor go away so you see your real room, with Claude's objects in it. Say "give me a ruler" (or "measure between my hands") to measure real things: touch a corner with the controller tip (the small green dot), pull the trigger, touch the other end, pull again. Each measurement stays as a yellow line with its length, is saved in the world folder (`measurements.json`) and goes to Claude with your next sentence, so you can say "make a wall along that" or "this is my desk, put a lamp on it".
+
+- Passthrough uses OpenXR's `ALPHA_BLEND` environment blend mode: the headset composites its own camera view behind every transparent pixel; the app never sees camera frames. The Steam Frame offers it natively (Godot 4.7.2 arm64 builds confirm it) and to PC-streamed apps with SteamOS 0.5.8+ on the headset and SteamVR 2.19.2+ on the PC (both beta in late 2026). If the runtime does not offer it, the `passthrough` tool says why and the app stays in VR. `-- --passthrough` turns it on at start.
+- The Frame's runtime offers no plane, mesh or anchor extensions, so the room is modelled by hand: `build_room_part` makes walls along measured floor lines, floors and ceilings through measured corners, and boxes for furniture. Room parts are ordinary objects under `Objects` (undo and saving cover them) with colliders, so pointing at a real wall or table hits them. Styles: `ghost` (see-through), `solid`, `hidden` (invisible but still solid).
+- MCP tools: `passthrough`, `ruler` (modes off/points/hands, measure from the tip or where the ray hits), `get_measurements`, `edit_measurements`, `build_room_part`, `set_room_style`.
+- Flatscreen: with the ruler on, press R to mark where the crosshair hits.
+- Real positions only line up while the headset keeps the same room setup (SteamVR's stage space; y = 0 is the real floor).
+
+```sh
+tools/test_room_tools.sh /path/to/godot
+```
+
 ## Milestone 0
 
 - XR rig with both controllers and pointer rays, a floor, a sky and a status panel.

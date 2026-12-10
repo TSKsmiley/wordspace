@@ -149,6 +149,23 @@ void Wordspace::_ready() {
 
 	build_rig();
 	build_world();
+	{
+		wordspace::RoomTools::Setup rs;
+		rs.root = this;
+		rs.objects = objects_root;
+		rs.head = camera;
+		rs.left_hand = left_hand;
+		rs.right_hand = right_hand;
+		rs.floor = Object::cast_to<Node3D>(get_node_or_null(NodePath("floor")));
+		if (WorldEnvironment *we = Object::cast_to<WorldEnvironment>(get_node_or_null(NodePath("WorldEnvironment")))) {
+			rs.environment = we->get_environment();
+		}
+		rs.xr_active = xr_active;
+		rs.world_dir = ProjectSettings::get_singleton()->globalize_path("user://worlds/default");
+		rs.log = [this](const std::string &t, json d) { world_tools.log(t, std::move(d)); };
+		rs.status = [this](const String &t) { set_status(t); };
+		room.setup(rs);
+	}
 	behaviors.setup({ this, objects_root, camera, left_hand, right_hand, [this](const String &t) { set_status(t); } }, "user://worlds/default");
 	{
 		wordspace::WorldTools::Setup ws;
@@ -157,7 +174,7 @@ void Wordspace::_ready() {
 		ws.head = camera;
 		ws.left_hand = left_hand;
 		ws.right_hand = right_hand;
-		ws.protected_nodes = { origin, camera, left_hand, right_hand, status_label, reply_label };
+		ws.protected_nodes = { origin, camera, left_hand, right_hand, status_label, reply_label, room.visuals() };
 		ws.mcp = &mcp;
 		ws.hands_tracked = xr_active;
 		ws.world_dir = ProjectSettings::get_singleton()->globalize_path("user://worlds/default");
@@ -175,6 +192,11 @@ void Wordspace::_ready() {
 				handle_tool("spawn_cube", { { "position", { xyz[0].to_float(), xyz[1].to_float(), xyz[2].to_float() } }, { "color", "green" } });
 			}
 		}
+	}
+	if (user_args.has("--passthrough")) {
+		json info;
+		room.set_passthrough(true, info);
+		UtilityFunctions::print("[room] passthrough at start: " + to_godot(info.dump()));
 	}
 	set_process(true);
 	set_process_unhandled_input(true);
@@ -340,6 +362,7 @@ void Wordspace::build_rig() {
 
 void Wordspace::build_world() {
 	WorldEnvironment *we = memnew(WorldEnvironment);
+	we->set_name("WorldEnvironment");
 	Ref<Environment> env;
 	env.instantiate();
 	Ref<Sky> sky;
@@ -439,7 +462,7 @@ void Wordspace::start_claude() {
 		"--strict-mcp-config",
 		"--allowedTools", allowed_csv,
 		"--disallowedTools", "Bash",
-		"--append-system-prompt", std::string(SYSTEM_PROMPT) + BehaviorHost::system_prompt(),
+		"--append-system-prompt", std::string(SYSTEM_PROMPT) + BehaviorHost::system_prompt() + wordspace::RoomTools::system_prompt(),
 	};
 
 	std::string error;
@@ -478,6 +501,7 @@ void Wordspace::_process(double p_delta) {
 	});
 	behaviors.process(p_delta);
 	world_tools.process(p_delta);
+	room.process(p_delta);
 	record_pose();
 	update_voice(p_delta);
 	poll_claude();
@@ -584,6 +608,7 @@ void Wordspace::set_status(const String &p_text) {
 
 void Wordspace::on_controller_button(const String &p_name, const String &p_hand) {
 	world_tools.on_button(p_name, p_hand, true);
+	room.on_button(p_name, p_hand, true); // the ruler uses the trigger while it is on
 	// Push to talk: hold B or Y on either controller.
 	if (p_name == "by_button") {
 		talk_begin();
@@ -610,6 +635,10 @@ void Wordspace::_unhandled_input(const Ref<InputEvent> &p_event) {
 	}
 	const InputEventKey *key = Object::cast_to<InputEventKey>(p_event.ptr());
 	// Flatscreen push to talk: hold Space; the crosshair is your pointer.
+	if (key && !xr_active && key->is_pressed() && !key->is_echo() && key->get_keycode() == KEY_R) {
+		room.mark_from_camera(); // flatscreen ruler: mark where the crosshair hits
+		return;
+	}
 	if (key && !key->is_echo() && key->get_keycode() == KEY_SPACE) {
 		if (key->is_pressed()) {
 			talk_begin();
@@ -639,6 +668,13 @@ void Wordspace::send_with_context(const String &p_text, const json &p_pointing, 
 	};
 	if (!p_hands.empty()) {
 		context["hands"] = p_hands;
+	}
+	json measurements = room.take_unseen();
+	if (!measurements.empty()) {
+		context["measurements"] = measurements; // taken with the ruler since the last message
+	}
+	if (room.passthrough_on()) {
+		context["passthrough"] = true;
 	}
 	json behavior_events = behaviors.take_unseen_events();
 	if (!behavior_events.empty()) {
@@ -824,6 +860,9 @@ json Wordspace::tool_definitions() const {
 	for (const json &d : wordspace::WorldTools::definitions()) {
 		tools.push_back(d);
 	}
+	for (const json &d : wordspace::RoomTools::definitions()) {
+		tools.push_back(d);
+	}
 	return tools;
 }
 
@@ -847,6 +886,9 @@ json Wordspace::describe_object(Node3D *p_obj) const {
 }
 
 ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args) {
+	if (wordspace::RoomTools::handles(p_name)) {
+		return room.call(p_name, p_args);
+	}
 	if (p_name == "spawn_cube") {
 		Vector3 pos;
 		if (!json_vec(p_args.value("position", json()), pos)) {

@@ -7,6 +7,7 @@
 #include "behavior_host.h"
 #include "claude_session.h"
 #include "mcp_server.h"
+#include "room_tools.h"
 #include "speech.h"
 #include "tts.h"
 #include "world_tools.h"
@@ -169,6 +170,7 @@ private:
 	BehaviorHost behaviors; // live behaviors, error feedback, watchdog, undo (behavior_host.h)
 	wordspace::McpServer mcp;
 	wordspace::WorldTools world_tools;
+	wordspace::RoomTools room; // passthrough, ruler, room modelling (room_tools.h)
 	wordspace::ClaudeSession claude;
 };
 
