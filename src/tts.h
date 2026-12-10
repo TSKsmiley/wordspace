@@ -65,39 +65,6 @@ private:
 	size_t read_pos = 0;
 };
 
-// "Good voice": a local speech server with an OpenAI-style /v1/audio/speech
-// endpoint that streams raw PCM, such as Kokoro-FastAPI (Kokoro-82M on the GPU).
-// One worker thread sends sentences in order and streams the audio back.
-class HttpVoice : public Voice {
-public:
-	~HttpVoice() override;
-	// url like http://127.0.0.1:8880; checks the server answers before returning true.
-	bool start(const std::string &url, const std::string &voice, int rate, std::string &error);
-	void stop() override;
-	int sample_rate() const override { return rate; }
-	void say(const std::string &text) override;
-	void interrupt() override;
-	size_t take(std::vector<float> &out, size_t max_samples) override;
-	std::string describe() const override { return "speech server " + host + ":" + std::to_string(port) + " voice " + voice_name; }
-
-private:
-	void worker_loop();
-
-	std::string host, voice_name;
-	int port = 8880;
-	int rate = 24000;
-	std::thread worker;
-	std::mutex mutex;
-	std::condition_variable cv;
-	bool quit = false;
-	std::deque<std::string> queue;
-	std::atomic<int> generation{ 0 };
-	std::vector<int16_t> pcm;
-	size_t read_pos = 0;
-	bool odd = false;
-	char odd_byte = 0;
-};
-
 // Splits text into sentences for speaking, skipping markdown symbols and code.
 std::vector<std::string> speakable_sentences(const std::string &text);
 

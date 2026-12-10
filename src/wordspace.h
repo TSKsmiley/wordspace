@@ -67,6 +67,7 @@ private:
 	void flush_queued_requests();
 	void setup_tts(const PackedStringArray &p_args);
 	bool set_voice_quality(bool p_good);
+	String voice_path(const String &p_name) const;
 	bool use_voice(std::unique_ptr<wordspace::Voice> p_voice, bool p_good);
 	nlohmann::json list_voices() const;
 	void update_tts();
@@ -168,9 +169,7 @@ private:
 	String graphics_arg; // --graphics=max|balanced|performance
 	std::unique_ptr<wordspace::Voice> voice;
 	bool voice_is_good = false;
-	String piper_program, piper_model, voice_dir;
-	String speech_server = "http://127.0.0.1:8880";
-	String good_voice = "af_heart";
+	String piper_program, voice_dir, good_model, perf_model;
 	AudioStreamPlayer *voice_player = nullptr;
 	Ref<AudioStreamGeneratorPlayback> voice_playback;
 	std::vector<float> voice_buf;
