@@ -248,7 +248,10 @@ String BehaviorHost::unique_object_id(const String &p_base) const {
 ToolResult BehaviorHost::tool_list_prefabs(const json &p_args) {
 	json built_in = prefab_library::list();
 	json saved = json::array();
-	PackedStringArray files = DirAccess::get_files_at(LIBRARY);
+	PackedStringArray files;
+	if (DirAccess::dir_exists_absolute(LIBRARY)) { // nothing saved yet in a fresh data folder
+		files = DirAccess::get_files_at(LIBRARY);
+	}
 	for (const String &f : files) {
 		if (!f.ends_with(".json")) {
 			continue;
