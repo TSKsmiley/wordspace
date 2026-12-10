@@ -30,6 +30,9 @@ bool SpeechRecognizer::load_model(const std::string &path, std::string &error) {
 	}
 	quit = false;
 	worker = std::thread(&SpeechRecognizer::worker_loop, this);
+	// Warm-up pass on silence: the first GPU pass compiles shaders and can take
+	// seconds, so do it now instead of on the user's first command.
+	submit(-1, std::vector<float>(16000, 0.0f), false);
 	return true;
 }
 

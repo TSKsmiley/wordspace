@@ -4,12 +4,17 @@
 set -euo pipefail
 TEXT="$1"
 OUT="${2:-clip.wav}"
-if command -v piper >/dev/null && [ -n "${PIPER_MODEL:-}" ]; then
-  echo "$TEXT" | piper --model "$PIPER_MODEL" --output_file "$OUT"
+PIPER_HOME="${PIPER_HOME:-$HOME/.local/share/wordspace-piper}"
+PIPER="$(command -v piper || true)"
+[ -z "$PIPER" ] && [ -x "$PIPER_HOME/venv/bin/piper" ] && PIPER="$PIPER_HOME/venv/bin/piper"
+PIPER_MODEL="${PIPER_MODEL:-$PIPER_HOME/en_US-lessac-medium.onnx}"
+if [ -n "$PIPER" ] && [ -f "$PIPER_MODEL" ]; then
+  # piper sounds far more natural than espeak, which whisper often mishears
+  echo "$TEXT" | "$PIPER" -m "$PIPER_MODEL" -f "$OUT"
 elif command -v espeak-ng >/dev/null; then
   espeak-ng -s 150 -w "$OUT" "$TEXT"
 else
-  echo "Install espeak-ng (sudo pacman -S espeak-ng) or piper (set PIPER_MODEL)." >&2
+  echo "Install piper (pip, with a voice in $PIPER_HOME) or espeak-ng (sudo pacman -S espeak-ng)." >&2
   exit 1
 fi
 echo "Wrote $OUT"
