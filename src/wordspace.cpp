@@ -571,6 +571,27 @@ void Wordspace::start_claude() {
 		"--append-system-prompt", std::string(SYSTEM_PROMPT) + BehaviorHost::system_prompt() + wordspace::RoomTools::system_prompt(),
 	};
 
+	// On the headset there is no interactive login: `claude setup-token` on a PC makes
+	// a long-lived token, saved as CLAUDE_CODE_OAUTH_TOKEN=... in this file. Any
+	// KEY=VALUE lines in it go into Claude Code's environment (values never logged).
+	{
+		String env_path = OS::get_singleton()->get_environment("HOME") + "/.config/wordspace/claude.env";
+		Ref<FileAccess> ef = FileAccess::open(env_path, FileAccess::READ);
+		if (ef.is_valid()) {
+			int n = 0;
+			while (!ef->eof_reached()) {
+				String line = ef->get_line().strip_edges();
+				if (line.is_empty() || line.begins_with("#") || line.find("=") <= 0) {
+					continue;
+				}
+				String key = line.get_slice("=", 0).strip_edges().trim_prefix("export ").strip_edges();
+				String value = line.substr(line.find("=") + 1).strip_edges().trim_prefix("\"").trim_suffix("\"");
+				OS::get_singleton()->set_environment(key, value);
+				n++;
+			}
+			UtilityFunctions::print(vformat("[wordspace] loaded %d setting%s from %s", n, n == 1 ? "" : "s", env_path));
+		}
+	}
 	std::string error;
 	if (!claude.start(to_std(program), args, to_std(world_dir), error)) {
 		set_status("Claude Code did not start: " + to_godot(error));

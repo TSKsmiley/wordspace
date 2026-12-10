@@ -148,14 +148,16 @@ Options after `--`: `--flat` forces flatscreen, `--port=7878` sets the MCP port,
 
 ## Build for the Steam Frame (arm64)
 
-Cross-compile from an x86_64 Linux PC (Arch: `sudo pacman -S aarch64-linux-gnu-gcc`):
+Everything runs on the headset: Godot (Mobile renderer), whisper `base.en` on the CPU, piper voices and Claude Code itself (native arm64). From the x86_64 Linux PC (Arch: `sudo pacman -S aarch64-linux-gnu-gcc`):
 
 ```bash
-cmake -S . -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=cmake/aarch64-linux-gnu.cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build build-arm64 -j4
+tools/build_frame.sh                         # cross-compiles the extension (release) and exports build-frame/
+ssh frame 'bash -s' < tools/frame_setup.sh   # once per headset: Claude Code + piper, checks the login token
+tools/deploy_frame.sh                        # copies the game, base.en and the piper voices over ssh
+ssh frame '~/wordspace/wordspace.arm64'      # or add ~/wordspace/wordspace.arm64 to Steam as a non-Steam game
 ```
 
-This gives `game/bin/libwordspace.linux.template_debug.arm64.so` with speech on the CPU (add `-DGODOTCPP_TARGET=template_release` for the release library). Running it on the headset is not tested yet.
+Claude logs in with your subscription: run `claude setup-token` on the PC and put `CLAUDE_CODE_OAUTH_TOKEN=<token>` in `~/.config/wordspace/claude.env` on the headset (the app loads that file into Claude Code's environment). `build_frame.sh` downloads the export templates that match your Godot version once. Not run on the headset yet.
 
 ## Layout
 

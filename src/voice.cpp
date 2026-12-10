@@ -157,8 +157,11 @@ void Wordspace::setup_voice() {
 	if (model_path.is_empty()) {
 		ProjectSettings *ps = ProjectSettings::get_singleton();
 		// small.en hears far better than base.en (rug vs rock) and is still fast on a GPU.
-		String candidates[] = { ps->globalize_path("user://models/ggml-small.en.bin"), ps->globalize_path("res://models/ggml-small.en.bin"),
-			ps->globalize_path("user://models/ggml-base.en.bin"), ps->globalize_path("res://models/ggml-base.en.bin") };
+		// On the headset (arm64, speech on the CPU) base.en keeps a pass well under a second.
+		String small_user = ps->globalize_path("user://models/ggml-small.en.bin"), small_res = ps->globalize_path("res://models/ggml-small.en.bin");
+		String base_user = ps->globalize_path("user://models/ggml-base.en.bin"), base_res = ps->globalize_path("res://models/ggml-base.en.bin");
+		bool headset = OS::get_singleton()->has_feature("arm64");
+		String candidates[] = { headset ? base_user : small_user, headset ? base_res : small_res, headset ? small_user : base_user, headset ? small_res : base_res };
 		for (const String &c : candidates) {
 			if (FileAccess::file_exists(c)) {
 				model_path = c;
