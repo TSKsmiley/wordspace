@@ -11,10 +11,17 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <set>
 
 #include <godot_cpp/classes/dir_access.hpp>
+#include <godot_cpp/classes/input.hpp>
+#include <godot_cpp/classes/physics_direct_space_state3d.hpp>
+#include <godot_cpp/classes/physics_ray_query_parameters3d.hpp>
+#include <godot_cpp/classes/visual_instance3d.hpp>
+#include <godot_cpp/classes/world3d.hpp>
+#include <godot_cpp/classes/xr_controller3d.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/json.hpp>
 #include <godot_cpp/classes/os.hpp>
@@ -91,7 +98,7 @@ int run_program(const std::vector<std::string> &args) {
 // Tools that only look at the world; a turn with only these leaves no undo step.
 const std::set<std::string> &read_only_tools() {
 	static const std::set<std::string> s = {
-		"list_objects", "get_user_pose", "list_behaviors", "check_script", "get_errors",
+		"list_objects", "get_user_pose", "list_behaviors", "check_script", "get_errors", "list_prefabs", "save_prefab",
 		// scene-awareness tools from the world-tools branch
 		"get_scene_tree", "inspect", "query_region", "get_class_info", "capture_view", "get_events",
 	};
@@ -142,6 +149,41 @@ target object, at the object's origin, so anything you add as its child moves wi
   You may create nodes (`MeshInstance3D.new()`, `RigidBody3D.new()`, `Area3D.new()`, `OmniLight3D`
   ...) and add them as children of the behavior. Things you spawn as your own children vanish when
   the behavior is detached, which is usually what you want.
+
+## Controller input
+
+hand is "left", "right" or "any" (default). button is "trigger", "grip", "a" (or "x"), "b" (or "y"),
+"menu" or "stick" (stick click). Poll these in `_tick()`; "just" means this frame.
+
+- `is_pressed(button="trigger", hand="any") -> bool`
+- `just_pressed(button="trigger", hand="any") -> bool`, `just_released(...) -> bool`
+- `get_value(button="trigger", hand="any") -> float`: how far trigger/grip is pulled, 0..1.
+- `get_stick(hand="any") -> Vector2`: thumbstick, x right, y forward.
+- `aim_ray(hand="right") -> {origin: Vector3, direction: Vector3}`: the hand's pointer ray.
+- `aim_hit(hand="right", max_distance=20.0) -> Dictionary`: what the ray hits:
+  `{position, normal, distance, node, object, object_id}`, or `{}`. `object` is the top-level world object.
+- `is_pointing_at(node=target, hand="any") -> bool`: the ray hits the node (its colliders, or its visible
+  bounds when it has none) with nothing solid in front.
+- `pointing_hand(node=target, hand="any") -> String`: "left", "right" or "".
+- `clicked(node=target, button="trigger", hand="any") -> bool`: pressed this frame by a hand pointing at it.
+  The usual way to make something clickable: `if clicked(): ...`
+- `rumble(hand="any", strength=0.5, seconds=0.1)`: haptic buzz.
+
+B/Y is also push-to-talk, so prefer trigger, grip and A/X. In flatscreen tests both hands are the
+crosshair: left mouse or Enter = trigger, F = grip, 1 = A/X, 2 = B/Y, Tab = menu, arrows = stick.
+Don't use XRServer, XRController3D or Input directly; these helpers work in VR and flatscreen alike.
+
+## Prefabs
+
+Ready-made interactive pieces (built into the app, not scripts): see list_prefabs and insert_prefab.
+They are world objects like any other, with signals your behaviors can connect to:
+
+```gdscript
+extends Behavior
+# Attach to the lamp; params.button is the id insert_prefab returned.
+func _ready():
+	find_object(params.button).toggled.connect(func(on): target.visible = on)
+```
 
 ## Not allowed (the script is rejected before it loads)
 
@@ -240,7 +282,13 @@ std::vector<BehaviorErrorLogger::Entry> BehaviorErrorLogger::take() {
 
 BehaviorHost *BehaviorHost::singleton = nullptr;
 
-BehaviorHost::BehaviorHost() = default;
+BehaviorHost::BehaviorHost() {
+	for (int h = 0; h < 2; h++) {
+		for (int b = 0; b < BTN_COUNT; b++) {
+			test_input[h][b] = -1;
+		}
+	}
+}
 
 BehaviorHost::~BehaviorHost() {
 	shutdown();
@@ -338,8 +386,7 @@ void BehaviorHost::write_api_doc() {
 		std::ofstream f(world_abs + "/.wordspace/behavior_api.md", std::ios::trunc);
 		f << API_DOC;
 	}
-	// Claude Code loads CLAUDE.md from its working folder; import the API doc from it.
-	const std::string import_line = "@.wordspace/behavior_api.md";
+	// The API now goes in the system prompt. Older worlds imported it from CLAUDE.md; drop that.
 	std::string claude_md = world_abs + "/CLAUDE.md";
 	std::string text;
 	{
@@ -348,29 +395,47 @@ void BehaviorHost::write_api_doc() {
 			text.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
 		}
 	}
-	if (text.find(import_line) == std::string::npos) {
-		std::ofstream out(claude_md, std::ios::app);
-		if (text.empty()) {
-			out << "# This world\n\nNotes about this world go here.\n\n";
-		} else if (text.back() != '\n') {
-			out << "\n";
+	for (const char *old : { "Behavior scripting API (kept up to date by the app):\n", "@.wordspace/behavior_api.md\n" }) {
+		size_t at = text.find(old);
+		if (at != std::string::npos) {
+			text.erase(at, strlen(old));
+			std::ofstream out(claude_md, std::ios::trunc);
+			out << text;
 		}
-		out << "Behavior scripting API (kept up to date by the app):\n" << import_line << "\n";
+	}
+	if (text.empty()) {
+		std::ofstream out(claude_md, std::ios::trunc);
+		out << "# This world\n\nNotes about this world go here.\n";
 	}
 }
 
 std::string BehaviorHost::system_prompt() {
-	return " You can also give objects live behavior: write a GDScript file under behaviors/ in your working "
-		   "folder with your Write tool (it must `extends Behavior`; the API is in .wordspace/behavior_api.md, "
-		   "imported by CLAUDE.md), then call attach_behavior. Edits to attached scripts reload automatically; "
-		   "call check_script after an edit to see compile errors. The <context> block may hold `behavior_events` "
-		   "(errors, behaviors the watchdog switched off): deal with those if they matter for the request. "
-		   "\"Undo that\" means the undo tool, which rolls back your whole last turn.";
+	return std::string("\n\nYou can also give objects live behavior: write a GDScript file under behaviors/ in your working "
+					   "folder with your Write tool, then call attach_behavior. `Behavior` is a class built into the app (C++); "
+					   "everything it offers is documented below, so there is no source to search for and nothing outside your "
+					   "working folder to read. Edits to attached scripts reload automatically; call check_script after an edit "
+					   "to see compile errors. The <context> block may hold `behavior_events` (errors, behaviors the watchdog "
+					   "switched off): deal with those if they matter for the request. \"Undo that\" means the undo tool, which "
+					   "rolls back your whole last turn. When the user wants something interactive and doesn't say exactly how "
+					   "it should look, prefer a ready-made prefab (list_prefabs, insert_prefab) and wire it up with a behavior.\n\n") +
+		   API_DOC;
 }
 
 std::vector<std::string> BehaviorHost::allowed_tools() {
-	// Reads inside the working folder need no rule; writes only under behaviors/.
-	return { "Edit(./behaviors/**)", "Write(./behaviors/**)" };
+	// File tools only inside the world folder (Claude's working folder); writes only under behaviors/.
+	// claude_settings() and --permission-mode dontAsk refuse everything else.
+	return { "Read(./**)", "Glob(./**)", "Grep(./**)", "Edit(./behaviors/**)", "Write(./behaviors/**)" };
+}
+
+std::string BehaviorHost::claude_settings() {
+	// Claude Code settings for the session (passed with --settings): file tools refuse paths outside the
+	// working folder in every permission mode (Claude Code 2.1.314+; older versions ignore the keys,
+	// and --permission-mode dontAsk still denies anything that would have needed approval).
+	return json{ { "permissions", {
+								  { "blockReadsOutsideWorkingDirectories", true },
+								  { "blockWritesOutsideWorkingDirectories", true },
+						  } } }
+			.dump();
 }
 
 // ---------------------------------------------------------------------------
@@ -561,6 +626,7 @@ void BehaviorHost::process(double p_delta) {
 		return;
 	}
 	uptime += p_delta;
+	update_input();
 	collect_runtime_errors();
 	scan_files(false);
 
@@ -785,6 +851,277 @@ void BehaviorHost::log_event(const String &p_type, const Dictionary &p_data) {
 }
 
 // ---------------------------------------------------------------------------
+// Controller input for behaviors
+
+int BehaviorHost::button_index(const String &p_button) const {
+	String b = p_button.to_lower();
+	if (b == "trigger") return BTN_TRIGGER;
+	if (b == "grip") return BTN_GRIP;
+	if (b == "a" || b == "x" || b == "ax" || b == "ax_button") return BTN_AX;
+	if (b == "b" || b == "y" || b == "by" || b == "by_button") return BTN_BY;
+	if (b == "menu") return BTN_MENU;
+	if (b == "stick" || b == "thumbstick" || b == "stick_click") return BTN_STICK;
+	UtilityFunctions::push_error("unknown button \"" + p_button + "\": use trigger, grip, a, b, menu or stick");
+	return -1;
+}
+
+int BehaviorHost::hand_mask(const String &p_hand) const {
+	String h = p_hand.to_lower();
+	if (h.begins_with("l")) return 1;
+	if (h.begins_with("r")) return 2;
+	if (h.is_empty() || h == "any" || h == "either" || h == "both") return 3;
+	UtilityFunctions::push_error("unknown hand \"" + p_hand + "\": use \"left\", \"right\" or \"any\"");
+	return 0;
+}
+
+void BehaviorHost::update_input() {
+	frame++;
+	for (int h = 0; h < 2; h++) {
+		input_before[h] = input_now[h];
+		HandInput &in = input_now[h];
+		const HandInput &was = input_before[h];
+		if (links.xr) {
+			XRController3D *c = Object::cast_to<XRController3D>(h == 0 ? links.left_hand : links.right_hand);
+			if (!c) {
+				continue;
+			}
+			// Analog buttons press at 60 % and release at 40 %, so a resting finger doesn't flicker.
+			auto analog = [&](int i, const char *axis, const char *click) {
+				float v = (float)c->get_float(axis);
+				in.value[i] = v;
+				in.down[i] = c->is_button_pressed(click) || v > (was.down[i] ? 0.4f : 0.6f);
+			};
+			analog(BTN_TRIGGER, "trigger", "trigger_click");
+			analog(BTN_GRIP, "grip", "grip_click");
+			auto digital = [&](int i, const char *name) {
+				in.down[i] = c->is_button_pressed(name);
+				in.value[i] = in.down[i] ? 1.0f : 0.0f;
+			};
+			digital(BTN_AX, "ax_button");
+			digital(BTN_BY, "by_button");
+			digital(BTN_MENU, "menu_button");
+			digital(BTN_STICK, "primary_click");
+			in.stick = c->get_vector2("primary");
+		} else {
+			// Flatscreen: both hands read the same mouse and keys.
+			Input *i = Input::get_singleton();
+			in.down[BTN_TRIGGER] = i->is_mouse_button_pressed(MOUSE_BUTTON_LEFT) || i->is_physical_key_pressed(KEY_ENTER);
+			in.down[BTN_GRIP] = i->is_physical_key_pressed(KEY_F);
+			in.down[BTN_AX] = i->is_physical_key_pressed(KEY_1);
+			in.down[BTN_BY] = i->is_physical_key_pressed(KEY_2);
+			in.down[BTN_MENU] = i->is_physical_key_pressed(KEY_TAB);
+			in.down[BTN_STICK] = i->is_physical_key_pressed(KEY_3);
+			for (int b = 0; b < BTN_COUNT; b++) {
+				in.value[b] = in.down[b] ? 1.0f : 0.0f;
+			}
+			Vector2 st;
+			if (i->is_physical_key_pressed(KEY_LEFT)) st.x -= 1;
+			if (i->is_physical_key_pressed(KEY_RIGHT)) st.x += 1;
+			if (i->is_physical_key_pressed(KEY_UP)) st.y += 1;
+			if (i->is_physical_key_pressed(KEY_DOWN)) st.y -= 1;
+			in.stick = st;
+		}
+		if (test_tools) {
+			for (int b = 0; b < BTN_COUNT; b++) {
+				if (test_input[h][b] >= 0) {
+					in.down[b] = test_input[h][b] == 1;
+					in.value[b] = in.down[b] ? 1.0f : 0.0f;
+				}
+			}
+		}
+	}
+}
+
+bool BehaviorHost::input_pressed(const String &p_button, const String &p_hand) {
+	int b = button_index(p_button), m = hand_mask(p_hand);
+	if (b < 0) return false;
+	return ((m & 1) && input_now[0].down[b]) || ((m & 2) && input_now[1].down[b]);
+}
+
+bool BehaviorHost::input_just_pressed(const String &p_button, const String &p_hand) {
+	int b = button_index(p_button), m = hand_mask(p_hand);
+	if (b < 0) return false;
+	for (int h = 0; h < 2; h++) {
+		if ((m & (1 << h)) && input_now[h].down[b] && !input_before[h].down[b]) return true;
+	}
+	return false;
+}
+
+bool BehaviorHost::input_just_released(const String &p_button, const String &p_hand) {
+	int b = button_index(p_button), m = hand_mask(p_hand);
+	if (b < 0) return false;
+	for (int h = 0; h < 2; h++) {
+		if ((m & (1 << h)) && !input_now[h].down[b] && input_before[h].down[b]) return true;
+	}
+	return false;
+}
+
+double BehaviorHost::input_value(const String &p_button, const String &p_hand) {
+	int b = button_index(p_button), m = hand_mask(p_hand);
+	if (b < 0) return 0.0;
+	double v = 0.0;
+	for (int h = 0; h < 2; h++) {
+		if (m & (1 << h)) v = std::max(v, (double)input_now[h].value[b]);
+	}
+	return v;
+}
+
+Vector2 BehaviorHost::input_stick(const String &p_hand) {
+	int m = hand_mask(p_hand);
+	if (m == 3) {
+		// "any": the stick pushed furthest
+		return input_now[0].stick.length() > input_now[1].stick.length() ? input_now[0].stick : input_now[1].stick;
+	}
+	return m == 1 ? input_now[0].stick : (m == 2 ? input_now[1].stick : Vector2());
+}
+
+Transform3D BehaviorHost::aim_transform(int p_hand) const {
+	if (!links.xr) {
+		return head_transform(); // flatscreen: the crosshair is every hand's pointer
+	}
+	Node3D *n = p_hand == 0 ? links.left_hand : links.right_hand;
+	return n ? n->get_global_transform() : Transform3D();
+}
+
+Dictionary BehaviorHost::aim_ray(const String &p_hand) {
+	int m = hand_mask(p_hand);
+	int h = (m == 1) ? 0 : 1; // "any" means the right hand here
+	Transform3D t = aim_transform(h);
+	Dictionary d;
+	d["origin"] = t.origin;
+	d["direction"] = (-t.basis.get_column(2)).normalized();
+	return d;
+}
+
+const BehaviorHost::HitCache &BehaviorHost::raycast(int p_hand, double p_max_distance) {
+	HitCache &c = hits[p_hand];
+	if (c.frame == frame && c.max_distance == p_max_distance) {
+		return c;
+	}
+	c = HitCache();
+	c.frame = frame;
+	c.max_distance = p_max_distance;
+	Transform3D t = aim_transform(p_hand);
+	c.from = t.origin;
+	c.to = t.origin + (-t.basis.get_column(2)).normalized() * p_max_distance;
+	if (!links.root || !links.root->is_inside_tree()) {
+		return c;
+	}
+	Ref<World3D> world = links.root->get_world_3d();
+	PhysicsDirectSpaceState3D *space = world.is_valid() ? world->get_direct_space_state() : nullptr;
+	if (!space) {
+		return c;
+	}
+	Ref<PhysicsRayQueryParameters3D> q = PhysicsRayQueryParameters3D::create(c.from, c.to);
+	q->set_collide_with_areas(true);
+	Dictionary r = space->intersect_ray(q);
+	if (!r.is_empty()) {
+		c.hit = true;
+		c.position = r["position"];
+		c.normal = r["normal"];
+		Object *col = r["collider"];
+		c.collider = col ? col->get_instance_id() : 0;
+	}
+	return c;
+}
+
+Dictionary BehaviorHost::aim_hit(const String &p_hand, double p_max_distance) {
+	int m = hand_mask(p_hand);
+	int h = (m == 1) ? 0 : 1;
+	const HitCache &c = raycast(h, p_max_distance);
+	Dictionary d;
+	if (!c.hit) {
+		return d;
+	}
+	d["position"] = c.position;
+	d["normal"] = c.normal;
+	d["distance"] = c.from.distance_to(c.position);
+	Node3D *node = Object::cast_to<Node3D>(ObjectDB::get_instance(c.collider));
+	d["node"] = node;
+	// The top-level world object the hit belongs to, if any.
+	Node *n = node;
+	while (n && n->get_parent() && n->get_parent() != links.objects_root) {
+		n = n->get_parent();
+	}
+	if (n && n->get_parent() == links.objects_root) {
+		d["object"] = n;
+		d["object_id"] = n->get_name();
+	}
+	return d;
+}
+
+bool BehaviorHost::ray_hits_node(int p_hand, Node3D *p_node, double p_max_distance) {
+	const HitCache &c = raycast(p_hand, p_max_distance);
+	double hit_dist = p_max_distance;
+	if (c.hit) {
+		Node *col = Object::cast_to<Node>(ObjectDB::get_instance(c.collider));
+		if (col && (col == p_node || p_node->is_ancestor_of(col))) {
+			return true;
+		}
+		hit_dist = c.from.distance_to(c.position);
+	}
+	// No collider on the node? Test its visible bounds, unless something solid is in front.
+	std::vector<Node *> stack = { p_node };
+	int visited = 0;
+	while (!stack.empty() && visited < 256) {
+		Node *n = stack.back();
+		stack.pop_back();
+		visited++;
+		if (VisualInstance3D *vi = Object::cast_to<VisualInstance3D>(n)) {
+			if (vi->is_visible_in_tree()) {
+				AABB box = vi->get_global_transform().xform(vi->get_aabb());
+				Vector3 at;
+				if (box.intersects_segment(c.from, c.to, &at) && c.from.distance_to(at) <= hit_dist + 0.001) {
+					return true;
+				}
+			}
+		}
+		for (int i = 0; i < n->get_child_count(); i++) {
+			stack.push_back(n->get_child(i));
+		}
+	}
+	return false;
+}
+
+String BehaviorHost::pointing_hand(Node3D *p_node, const String &p_hand) {
+	if (!p_node) {
+		return String();
+	}
+	int m = hand_mask(p_hand);
+	// Right first: in flatscreen both hands are the crosshair.
+	if ((m & 2) && ray_hits_node(1, p_node, 20.0)) return "right";
+	if ((m & 1) && ray_hits_node(0, p_node, 20.0)) return "left";
+	return String();
+}
+
+void BehaviorHost::rumble(const String &p_hand, double p_strength, double p_seconds) {
+	if (!links.xr) {
+		return;
+	}
+	int m = hand_mask(p_hand);
+	for (int h = 0; h < 2; h++) {
+		if (m & (1 << h)) {
+			if (XRController3D *c = Object::cast_to<XRController3D>(h == 0 ? links.left_hand : links.right_hand)) {
+				c->trigger_haptic_pulse("haptic", 0.0, CLAMP(p_strength, 0.0, 1.0), CLAMP(p_seconds, 0.0, 2.0), 0.0);
+			}
+		}
+	}
+}
+
+ToolResult BehaviorHost::tool_test_input(const json &p_args) {
+	int b = button_index(to_godot(p_args.value("button", std::string("trigger"))));
+	int m = hand_mask(to_godot(p_args.value("hand", std::string("right"))));
+	if (b < 0 || m == 0) {
+		return { "bad button or hand", true };
+	}
+	int v = p_args.contains("down") ? (p_args["down"].get<bool>() ? 1 : 0) : -1;
+	for (int h = 0; h < 2; h++) {
+		if (m & (1 << h)) test_input[h][b] = v;
+	}
+	return { "ok", false };
+}
+
+// ---------------------------------------------------------------------------
 // Undo
 
 BehaviorHost::Snapshot BehaviorHost::capture() {
@@ -953,6 +1290,14 @@ ToolResult BehaviorHost::run_tool(const std::string &p_name, const json &p_args,
 	} else if (test_tools && p_name == "test_begin_turn") {
 		begin_turn(to_godot(p_args.value("label", std::string("test turn"))));
 		r = { "turn started", false };
+	} else if (p_name == "list_prefabs") {
+		r = tool_list_prefabs(p_args);
+	} else if (p_name == "insert_prefab") {
+		r = tool_insert_prefab(p_args);
+	} else if (p_name == "save_prefab") {
+		r = tool_save_prefab(p_args);
+	} else if (test_tools && p_name == "test_input") {
+		r = tool_test_input(p_args);
 	} else if (test_tools && p_name == "test_end_turn") {
 		end_turn();
 		r = { { { "undo_steps", undo_stack.size() } }, false };
@@ -1052,6 +1397,35 @@ json BehaviorHost::tool_definitions() const {
 					{ "description", "Recent behavior events: compile errors, runtime errors with line numbers, behaviors the watchdog switched off and why, and notes scripts left for you." },
 					{ "inputSchema", { { "type", "object" },
 											 { "properties", { { "clear", { { "type", "boolean" }, { "description", "Forget these events afterwards." } } } } } } } },
+			{ { "name", "list_prefabs" },
+					{ "description", "Ready-made interactive pieces (push button, toggle switch, slider, lever, TV, power button) and items the user saved, "
+									 "with their signals. Prefer these when the user asks for something interactive without saying exactly how it should look." },
+					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
+			{ { "name", "insert_prefab" },
+					{ "description", "Put a prefab or saved item into the world. It faces the user and stands on the surface given by normal. "
+									 "Returns its object id; behaviors connect to its signals via find_object(id)." },
+					{ "inputSchema", { { "type", "object" },
+											 { "properties", {
+																	 { "prefab", schema_string("Name from list_prefabs.") },
+																	 { "position", { { "type", "array" }, { "items", { { "type", "number" } } }, { "minItems", 3 }, { "maxItems", 3 }, { "description", "Where its base goes, metres (e.g. a pointing hit point)." } } },
+																	 { "normal", { { "type", "array" }, { "items", { { "type", "number" } } }, { "minItems", 3 }, { "maxItems", 3 }, { "description", "Surface normal at that point (default up). Use the pointing hit normal to put it on a wall." } } },
+																	 { "label", schema_string("Text printed next to buttons, switches, sliders and levers.") },
+																	 { "color", schema_string("Colour name or #rrggbb for the part you press.") },
+																	 { "size", { { "type", "number" }, { "description", "Scale factor, default 1." } } },
+																	 { "params", { { "type", "object" }, { "description", "Prefab settings from list_prefabs, e.g. {\"on\": true} or {\"target\": \"tv_1\"}." } } },
+																	 { "id", schema_string("Optional object id to use.") },
+															 } },
+											 { "required", json::array({ "prefab", "position" }) } } } },
+			{ { "name", "save_prefab" },
+					{ "description", "Save an object (with its children, materials and behaviors) to the user's library so it can be inserted again "
+									 "later, in any world (\"save that\"). Saving with an existing name replaces it." },
+					{ "inputSchema", { { "type", "object" },
+											 { "properties", {
+																	 { "object_id", schema_string("The object to save.") },
+																	 { "name", schema_string("Short name, letters, digits and _ (e.g. retro_tv).") },
+																	 { "description", schema_string("One line on what it is and does.") },
+															 } },
+											 { "required", json::array({ "object_id", "name" }) } } } },
 			{ { "name", "undo" },
 					{ "description", "Undo the effects of earlier requests: objects, behaviors and behavior files go back to how they were before. "
 									 "steps=1 (default) undoes the last request that changed something (not counting this one)." },
@@ -1061,8 +1435,9 @@ json BehaviorHost::tool_definitions() const {
 }
 
 bool BehaviorHost::handles(const std::string &p_name) const {
-	static const std::set<std::string> names = { "attach_behavior", "detach_behavior", "list_behaviors", "check_script", "get_errors", "undo" };
-	return names.count(p_name) > 0 || (test_tools && (p_name == "test_begin_turn" || p_name == "test_end_turn"));
+	static const std::set<std::string> names = { "attach_behavior", "detach_behavior", "list_behaviors", "check_script", "get_errors", "undo",
+		"list_prefabs", "insert_prefab", "save_prefab" };
+	return names.count(p_name) > 0 || (test_tools && starts_with(p_name, "test_"));
 }
 
 ToolResult BehaviorHost::tool_attach(const json &p_args) {
@@ -1081,18 +1456,25 @@ ToolResult BehaviorHost::tool_attach(const json &p_args) {
 			return { "no object with id \"" + to_std(object_id) + "\" (use list_objects, or \"world\")", true };
 		}
 	}
+	Dictionary params;
+	if (p_args.contains("params") && p_args["params"].is_object()) {
+		params = json_to_variant(p_args["params"]);
+	}
+	bool ok = false;
+	json out = attach_script(target, rel, params, ok);
+	return { out, !ok };
+}
+
+json BehaviorHost::attach_script(Node3D *target, const std::string &rel, const Dictionary &params, bool &r_ok) {
+	r_ok = false;
 	if (!FileAccess::file_exists(res_path(rel))) {
-		return { "no file " + rel + " in the world folder; write it first", true };
+		return json("no file " + rel + " in the world folder; write it first");
 	}
 	std::string source = to_std(FileAccess::get_file_as_string(res_path(rel)));
 	known_files[rel] = source;
 	Compiled &c = compile(rel, source);
 	if (!c.ok) {
-		return { json{ { "error", "the script did not load; fix it and attach again" }, { "script", rel }, { "issues", c.issues } }, true };
-	}
-	Dictionary params;
-	if (p_args.contains("params") && p_args["params"].is_object()) {
-		params = json_to_variant(p_args["params"]);
+		return json{ { "error", "the script did not load; fix it and attach again" }, { "script", rel }, { "issues", c.issues } };
 	}
 
 	std::string base = rel.substr(rel.rfind('/') + 1);
@@ -1126,7 +1508,8 @@ ToolResult BehaviorHost::tool_attach(const json &p_args) {
 	if (!ready_errors.empty()) {
 		out["errors_in_ready"] = ready_errors;
 	}
-	return { out, false };
+	r_ok = true;
+	return out;
 }
 
 ToolResult BehaviorHost::tool_detach(const json &p_args) {

@@ -46,8 +46,8 @@ def rpc(method, params=None):
         return json.loads(r.read())
 
 
-def tool(name, **args):
-    res = rpc("tools/call", {"name": name, "arguments": args})["result"]
+def tool(_tool, **args):
+    res = rpc("tools/call", {"name": _tool, "arguments": args})["result"]
     text = res["content"][0]["text"]
     try:
         value = json.loads(text)
@@ -117,10 +117,10 @@ try:
     check(wait_for(up, 30), "MCP server is up")
 
     names = [t["name"] for t in rpc("tools/list")["result"]["tools"]]
-    for n in ["attach_behavior", "detach_behavior", "list_behaviors", "check_script", "get_errors", "undo", "spawn_cube"]:
+    for n in ["attach_behavior", "detach_behavior", "list_behaviors", "check_script", "get_errors", "undo", "spawn_cube",
+              "list_prefabs", "insert_prefab", "save_prefab"]:
         check(n in names, f"tool {n} is listed")
     check(os.path.exists(os.path.join(world, ".wordspace", "behavior_api.md")), "API doc written to the world folder")
-    check("@.wordspace/behavior_api.md" in read("CLAUDE.md"), "CLAUDE.md imports the API doc")
 
     # --- attach a behavior and see it move the object ----------------------
     tool("test_begin_turn", label="make a bobbing cube")
@@ -261,6 +261,135 @@ func _tick(delta):
     time.sleep(1.0)
     gl = subprocess.run(["git", "-C", world, "log", "--oneline"], capture_output=True, text=True).stdout
     check("turn A" in gl and "undo" in gl, "world folder has git history", gl)
+
+    # --- controller input (flatscreen: both hands are the crosshair at the camera) ---
+    # The camera starts at (0, 1.6, 0) looking down -Z.
+    for o in list(tool("list_objects")[0]):
+        tool("delete_object", id=o["id"])
+    aimed, _ = tool("spawn_cube", position=[0, 1.6, -2.5], color="blue")
+    aside, _ = tool("spawn_cube", position=[2, 1.6, -2.5], color="blue")
+    write("behaviors/clicker.gd", """extends Behavior
+func _tick(delta):
+\tif clicked():
+\t\tnote("clicked " + target.name + " pressed=" + str(is_pressed("trigger", "right")))
+\tif just_pressed("grip"):
+\t\tnote("aim " + str(aim_hit().get("object_id", "")) + " pointing=" + str(is_pointing_at()))
+""")
+    for c in (aimed, aside):
+        r, err = tool("attach_behavior", object_id=c["id"], script="behaviors/clicker.gd")
+        check(not err, f"attached clicker to {c['id']}", r)
+    tool("get_errors", clear=True)
+    tool("test_input", button="trigger", hand="right", down=True)
+    time.sleep(0.5)
+    tool("test_input", button="trigger", hand="right", down=False)
+    notes = [e["text"] for e in events("note")]
+    check(notes.count(f"clicked {aimed['id']} pressed=true") == 1 and not any(aside["id"] in n for n in notes),
+          "clicked() fires once, only on the object pointed at", notes)
+    tool("test_input", button="grip", hand="left", down=True)
+    time.sleep(0.3)
+    tool("test_input", button="grip", hand="left", down=False)
+    notes = [e["text"] for e in events("note")]
+    check(f"aim {aimed['id']} pointing=true" in notes and f"aim {aimed['id']} pointing=false" in notes,
+          "aim_hit() names the object; is_pointing_at() is true only for it", notes)
+    write("behaviors/badbutton.gd", 'extends Behavior\nfunc _tick(delta):\n\tis_pressed("trigerr")\n')
+    tool("attach_behavior", object_id=aimed["id"], script="behaviors/badbutton.gd")
+    time.sleep(0.3)
+    check(any("unknown button" in e.get("message", "") and e["script"] == "behaviors/badbutton.gd" for e in events("runtime_error")),
+          "a misspelt button is reported against the script", events("runtime_error"))
+    for c in (aimed, aside):
+        tool("delete_object", id=c["id"])
+
+    # --- prefabs ---------------------------------------------------------------
+    lp, _ = tool("list_prefabs")
+    names = [p["name"] for p in lp["built_in"]]
+    check(all(n in names for n in ["push_button", "toggle_switch", "slider", "lever", "tv", "power_button"]), "list_prefabs lists the built-ins", names)
+    hub, _ = tool("spawn_cube", position=[3, 0.15, -3], color="gray")
+    WALL = dict(position=[0, 1.6, -1.5], normal=[0, 0, 1])  # faces the camera, under the crosshair
+
+    def listen(src, **params):
+        write("behaviors/listener.gd", "extends Behavior\n" + src)
+        r, err = tool("attach_behavior", object_id=hub["id"], script="behaviors/listener.gd", params=params)
+        check(not err, "listener attached", r)
+        return r["behavior_id"]
+
+    def click(button="trigger", hold=0.3):
+        tool("test_input", button=button, hand="right", down=True)
+        time.sleep(hold)
+        tool("test_input", button=button, hand="right", down=False)
+        time.sleep(0.2)
+
+    b, err = tool("insert_prefab", prefab="push_button", label="Go", color="orange", **WALL)
+    check(not err and b["id"].startswith("push_button_") and "pressed()" in b["signals"], "inserted a push button", b)
+    lid = listen("func _ready():\n\tvar b = find_object(params.b)\n\tb.pressed.connect(func(): note(\"pressed\"))\n\tb.released.connect(func(): note(\"released\"))\n", b=b["id"])
+    tool("get_errors", clear=True)
+    click()
+    notes = [e["text"] for e in events("note")]
+    check(notes == ["pressed", "released"], "push button: pressed then released reach a behavior", notes)
+    tool("detach_behavior", behavior_id=lid)
+    tool("delete_object", id=b["id"])
+
+    t, err = tool("insert_prefab", prefab="toggle_switch", params={"on": True}, **WALL)
+    check(not err, "inserted a toggle switch, on", t)
+    lid = listen("func _ready():\n\tfind_object(params.t).toggled.connect(func(on): note(\"on=\" + str(on)))\n", t=t["id"])
+    tool("get_errors", clear=True)
+    click()
+    click()
+    notes = [e["text"] for e in events("note")]
+    check(notes == ["on=false", "on=true"], "toggle switch flips on each click", notes)
+    tool("detach_behavior", behavior_id=lid)
+    tool("delete_object", id=t["id"])
+
+    sl, err = tool("insert_prefab", prefab="slider", params={"value": 0.1}, **WALL)
+    check(not err, "inserted a slider at 0.1", sl)
+    lid = listen("func _ready():\n\tfind_object(params.s).value_changed.connect(func(v): note(\"v=%.2f\" % v))\n", s=sl["id"])
+    tool("get_errors", clear=True)
+    click(hold=0.4)
+    notes = [e["text"] for e in events("note")]
+    check(bool(notes) and notes[-1] == "v=0.50", "dragging the slider at its middle sets 0.5", notes)
+    tool("detach_behavior", behavior_id=lid)
+    tool("delete_object", id=sl["id"])
+
+    lv, err = tool("insert_prefab", prefab="lever", params={"value": 0.0}, **WALL)
+    check(not err, "inserted a lever", lv)
+    tool("delete_object", id=lv["id"])
+
+    tv, err = tool("insert_prefab", prefab="tv", position=[0, 0, -4], params={"power_style": "smart"})
+    check(not err and tv["id"] == "tv_1", "inserted a smart-style TV", tv)
+    pb, err = tool("insert_prefab", prefab="power_button", params={"target": tv["id"]}, label="TV", **WALL)
+    check(not err, "inserted a power button for it", pb)
+    lid = listen("func _ready():\n\tfind_object(params.tv).toggled.connect(func(on): note(\"tv on=\" + str(on)))\n", tv=tv["id"])
+    tool("get_errors", clear=True)
+    click()
+    time.sleep(0.5)
+    click()
+    notes = [e["text"] for e in events("note")]
+    check(notes == ["tv on=false", "tv on=true"], "power button switches the TV off and on", notes)
+    r, err = tool("insert_prefab", prefab="tv", position=[0, 0, -4], params={"volume": 3})
+    check(err and "unknown setting" in json.dumps(r), "unknown prefab settings are refused", r)
+
+    # --- save that, then put it in again ----------------------------------------
+    write("behaviors/spin.gd", "extends Behavior\nfunc _tick(delta):\n\ttarget.rotate_y(delta)\n")
+    tool("attach_behavior", object_id=tv["id"], script="behaviors/spin.gd", params={"speed": 2})
+    s_, err = tool("save_prefab", object_id=tv["id"], name="spinning_tv", description="the TV, spinning")
+    check(not err and s_["behaviors"] == 1, "save_prefab saved the TV with its behavior", s_)
+    lib = os.path.join(tmp, "godot", "app_userdata", "Wordspace", "library")
+    check(os.path.exists(os.path.join(lib, "spinning_tv.tscn")) and os.path.exists(os.path.join(lib, "spinning_tv.json")),
+          "saved into the shared user://library")
+    lp, _ = tool("list_prefabs")
+    check(any(p["name"] == "spinning_tv" for p in lp["saved"]), "list_prefabs shows the saved item", lp["saved"])
+    os.remove(os.path.join(behaviors_dir, "spin.gd"))  # as if in another world without the script
+    tool("detach_behavior", behavior_id=[b for b in tool("list_behaviors")[0]["behaviors"] if b["script"] == "behaviors/spin.gd"][0]["behavior_id"])
+    ins, err = tool("insert_prefab", prefab="spinning_tv", position=[3, 0, -4])
+    check(not err and "behavior_errors" not in ins, "inserted the saved TV", ins)
+    lst, _ = tool("list_behaviors")
+    check(any(b["object_id"] == ins["id"] and b["script"] == "behaviors/spin.gd" and b["params"] == {"speed": 2} for b in lst["behaviors"]),
+          "its behavior came back, script restored into this world", lst)
+    check(os.path.exists(os.path.join(behaviors_dir, "spin.gd")), "spin.gd written back")
+    objs = [o for o in tool("list_objects")[0] if o["id"] == ins["id"]]
+    check(objs and objs[0]["type"] == "PrefabTV", "the saved TV is a working PrefabTV again", objs)
+
+    # system prompt carries the API; CLAUDE.md no longer imports it
+    check("@.wordspace/behavior_api.md" not in read("CLAUDE.md"), "CLAUDE.md no longer imports the API doc")
 
     # nothing left in the engine log that points at a crash
     alive = app.poll() is None

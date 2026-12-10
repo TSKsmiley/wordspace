@@ -2,6 +2,7 @@
 
 #include "behavior.h"
 #include "behavior_host.h"
+#include "prefabs.h"
 #include "wordspace.h"
 
 #include <gdextension_interface.h>
@@ -16,6 +17,13 @@ void initialize_wordspace_module(ModuleInitializationLevel p_level) {
 	}
 	GDREGISTER_CLASS(Behavior);
 	GDREGISTER_CLASS(BehaviorErrorLogger);
+	GDREGISTER_CLASS(Prefab);
+	GDREGISTER_CLASS(PrefabPushButton);
+	GDREGISTER_CLASS(PrefabToggle);
+	GDREGISTER_CLASS(PrefabSlider);
+	GDREGISTER_CLASS(PrefabLever);
+	GDREGISTER_CLASS(PrefabTV);
+	GDREGISTER_CLASS(PrefabPowerButton);
 	GDREGISTER_CLASS(Wordspace);
 }
 
