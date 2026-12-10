@@ -61,6 +61,17 @@ godot --path game --xr-mode off -- --flat
 
 Options after `--`: `--flat` forces flatscreen, `--say="put a cube there"` sends one request from the crosshair two seconds after start (for tests), `--claude=/path/to/claude` picks a Claude Code binary (default: `claude` on PATH, then `~/.local/bin/claude`).
 
+## Build for the Steam Frame (arm64)
+
+Cross-compile from an x86_64 Linux PC (Arch: `sudo pacman -S aarch64-linux-gnu-gcc`):
+
+```bash
+cmake -S . -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=cmake/aarch64-linux-gnu.cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-arm64 -j4
+```
+
+This gives `game/bin/libwordspace.linux.template_release.arm64.so` with speech on the CPU. Running it on the headset is not tested yet.
+
 ## Layout
 
 | Path | What |

@@ -30,3 +30,4 @@ game/.godot/
 
 game/models/*.bin
 *.wav
+build-*/
