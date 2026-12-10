@@ -1,5 +1,6 @@
 #include "tts.h"
 
+#include <httplib.h>
 #include <nlohmann/json.hpp>
 
 #include <cerrno>
@@ -200,9 +201,126 @@ size_t PiperVoice::take(std::vector<float> &out, size_t max_samples) {
 	return n;
 }
 
-bool PiperVoice::has_audio() {
+
+HttpVoice::~HttpVoice() {
+	stop();
+}
+
+bool HttpVoice::start(const std::string &url, const std::string &voice, int p_rate, std::string &error) {
+	std::string u = url;
+	if (u.rfind("http://", 0) == 0) {
+		u = u.substr(7);
+	}
+	size_t colon = u.find(':');
+	host = colon == std::string::npos ? u : u.substr(0, colon);
+	port = colon == std::string::npos ? 80 : std::atoi(u.c_str() + colon + 1);
+	voice_name = voice;
+	rate = p_rate;
+	httplib::Client cli(host, port);
+	cli.set_connection_timeout(0, 300000);
+	cli.set_read_timeout(2, 0);
+	auto res = cli.Get("/v1/models");
+	if (!res) {
+		error = "no speech server at " + url;
+		return false;
+	}
+	quit = false;
+	worker = std::thread(&HttpVoice::worker_loop, this);
+	return true;
+}
+
+void HttpVoice::stop() {
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		quit = true;
+		queue.clear();
+	}
+	generation++;
+	cv.notify_all();
+	if (worker.joinable()) {
+		worker.join();
+	}
+}
+
+void HttpVoice::say(const std::string &text) {
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		for (const std::string &s : speakable_sentences(text)) {
+			queue.push_back(s);
+		}
+	}
+	cv.notify_all();
+}
+
+void HttpVoice::interrupt() {
 	std::lock_guard<std::mutex> lock(mutex);
-	return read_pos < pcm.size();
+	queue.clear();
+	pcm.clear();
+	read_pos = 0;
+	odd = false;
+	generation++; // the running request sees this and aborts
+}
+
+void HttpVoice::worker_loop() {
+	httplib::Client cli(host, port);
+	cli.set_connection_timeout(1, 0);
+	cli.set_read_timeout(30, 0);
+	while (true) {
+		std::string sentence;
+		int gen;
+		{
+			std::unique_lock<std::mutex> lock(mutex);
+			cv.wait(lock, [this] { return quit || !queue.empty(); });
+			if (quit) {
+				return;
+			}
+			sentence = queue.front();
+			queue.pop_front();
+			gen = generation.load();
+		}
+		nlohmann::json body = { { "model", "kokoro" }, { "input", sentence }, { "voice", voice_name }, { "response_format", "pcm" }, { "stream", true } };
+		httplib::Request req;
+		req.method = "POST";
+		req.path = "/v1/audio/speech";
+		req.body = body.dump();
+		req.set_header("Content-Type", "application/json");
+		req.content_receiver = [this, gen](const char *data, size_t n, uint64_t, uint64_t) {
+			std::lock_guard<std::mutex> lock(mutex);
+			if (gen != generation.load() || quit) {
+				return false; // interrupted
+			}
+			size_t i = 0;
+			if (odd && n > 0) {
+				pcm.push_back((int16_t)((unsigned char)odd_byte | ((unsigned char)data[0] << 8)));
+				odd = false;
+				i = 1;
+			}
+			for (; i + 1 < n; i += 2) {
+				pcm.push_back((int16_t)((unsigned char)data[i] | ((unsigned char)data[i + 1] << 8)));
+			}
+			if (i < n) {
+				odd = true;
+				odd_byte = data[i];
+			}
+			return true;
+		};
+		cli.send(req);
+	}
+}
+
+size_t HttpVoice::take(std::vector<float> &out, size_t max_samples) {
+	std::lock_guard<std::mutex> lock(mutex);
+	size_t n = std::min(max_samples, pcm.size() - read_pos);
+	out.resize(n);
+	for (size_t i = 0; i < n; i++) {
+		out[i] = pcm[read_pos + i] / 32768.0f;
+	}
+	read_pos += n;
+	if (read_pos == pcm.size()) {
+		pcm.clear();
+		read_pos = 0;
+	}
+	return n;
 }
 
 std::vector<std::string> speakable_sentences(const std::string &text) {

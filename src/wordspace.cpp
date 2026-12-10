@@ -205,7 +205,9 @@ void Wordspace::_ready() {
 }
 
 void Wordspace::_exit_tree() {
-	voice.stop();
+	if (voice) {
+		voice->stop();
+	}
 	claude.stop();
 	mcp.stop();
 	behaviors.shutdown();
@@ -588,7 +590,9 @@ void Wordspace::show_reply(const String &p_text) {
 		}
 		spoken += (i ? " " : "") + sentences[i];
 	}
-	voice.say(spoken);
+	if (voice) {
+		voice->say(spoken);
+	}
 }
 
 void Wordspace::update_turn_status() {
@@ -759,38 +763,75 @@ void Wordspace::flush_queued_requests() {
 }
 
 void Wordspace::setup_tts(const PackedStringArray &p_args) {
-	// Claude's replies are spoken with piper. --mute turns this off; --piper= and
-	// --voice= pick the program and the .onnx voice.
+	// Two voices. "Good voice": a local speech server (Kokoro on the GPU) at
+	// --speech-server= (default http://127.0.0.1:8880), voice --good-voice= (af_heart).
+	// "Performance voice": piper on the CPU, --voice= for the .onnx. The good voice is
+	// used when graphics run at Forward+ (a PC) and the server answers; otherwise piper.
+	// --voice-quality=good|performance forces one, --mute turns speech off.
 	String home = OS::get_singleton()->get_environment("HOME");
-	String piper_home = home + "/.local/share/wordspace-piper";
-	String piper = "", model = piper_home + "/en_US-lessac-medium.onnx";
+	voice_dir = home + "/.local/share/wordspace-piper";
+	piper_model = voice_dir + "/en_US-lessac-medium.onnx";
+	String quality;
 	for (const String &a : p_args) {
 		if (a == "--mute") {
 			return;
 		} else if (a.begins_with("--piper=")) {
-			piper = a.substr(8);
+			piper_program = a.substr(8);
 		} else if (a.begins_with("--voice=")) {
-			model = a.substr(8);
+			piper_model = a.substr(8);
+		} else if (a.begins_with("--speech-server=")) {
+			speech_server = a.substr(16);
+		} else if (a.begins_with("--good-voice=")) {
+			good_voice = a.substr(13);
+		} else if (a.begins_with("--voice-quality=")) {
+			quality = a.substr(16);
 		}
 	}
-	if (piper.is_empty()) {
+	if (piper_program.is_empty()) {
 		// Prefer the copy in our own folder; Steam launches often have a minimal PATH.
-		piper = FileAccess::file_exists(piper_home + "/venv/bin/piper") ? piper_home + "/venv/bin/piper" : String("piper");
+		piper_program = FileAccess::file_exists(voice_dir + "/venv/bin/piper") ? voice_dir + String("/venv/bin/piper") : String("piper");
 	}
-	if (!FileAccess::file_exists(model)) {
+	if (!FileAccess::file_exists(piper_model)) {
 		String local = ProjectSettings::get_singleton()->globalize_path("res://models/en_US-lessac-medium.onnx");
 		if (FileAccess::file_exists(local)) {
-			model = local;
+			piper_model = local;
 		}
 	}
+	bool good = quality.is_empty() ? graphics.is_forward_plus() : quality == "good";
+	set_voice_quality(good);
+}
+
+bool Wordspace::set_voice_quality(bool p_good) {
+	if (p_good) {
+		auto v = std::make_unique<wordspace::HttpVoice>();
+		std::string error;
+		if (v->start(to_std(speech_server), to_std(good_voice), 24000, error)) {
+			return use_voice(std::move(v), true);
+		}
+		UtilityFunctions::print("[tts] good voice unavailable (" + to_godot(error) + "), using the performance voice");
+	}
+	auto v = std::make_unique<wordspace::PiperVoice>();
 	std::string error;
-	if (!voice.start(to_std(piper), to_std(model), error)) {
+	if (!v->start(to_std(piper_program), to_std(piper_model), error)) {
 		UtilityFunctions::print("[tts] spoken replies are off: " + to_godot(error) + " (see README)");
-		return;
+		return false;
+	}
+	return use_voice(std::move(v), false);
+}
+
+bool Wordspace::use_voice(std::unique_ptr<wordspace::Voice> p_voice, bool p_good) {
+	if (voice) {
+		voice->stop();
+	}
+	voice = std::move(p_voice);
+	voice_is_good = p_good;
+	if (voice_player) {
+		voice_player->queue_free();
+		voice_player = nullptr;
 	}
 	Ref<AudioStreamGenerator> gen;
 	gen.instantiate();
-	gen->set_mix_rate(voice.sample_rate());
+	gen->set_mix_rate(voice->sample_rate());
 	gen->set_buffer_length(0.5);
 	voice_player = memnew(AudioStreamPlayer);
 	voice_player->set_name("Voice");
@@ -798,7 +839,20 @@ void Wordspace::setup_tts(const PackedStringArray &p_args) {
 	add_child(voice_player);
 	voice_player->play();
 	voice_playback = voice_player->get_stream_playback();
-	UtilityFunctions::print(vformat("[tts] piper voice %s at %d Hz", model, voice.sample_rate()));
+	UtilityFunctions::print(vformat("[tts] %s voice: %s at %d Hz", p_good ? "good" : "performance", to_godot(voice->describe()), voice->sample_rate()));
+	return true;
+}
+
+json Wordspace::list_voices() const {
+	json out = json::array();
+	PackedStringArray files = DirAccess::get_files_at(voice_dir);
+	for (const String &f : files) {
+		if (f.ends_with(".onnx")) {
+			String full = voice_dir + String("/") + f;
+			out.push_back(json{ { "voice", to_std(f.get_basename()) }, { "current", !voice_is_good && full == piper_model } });
+		}
+	}
+	return out;
 }
 
 void Wordspace::update_tts() {
@@ -809,11 +863,11 @@ void Wordspace::update_tts() {
 	if (space <= 0) {
 		return;
 	}
-	size_t n = voice.take(voice_buf, (size_t)space);
+	size_t n = voice ? voice->take(voice_buf, (size_t)space) : 0;
 	if (n == 0) {
 		if (voice_speaking && uptime - voice_last_audio > 0.5) {
 			voice_speaking = false;
-			UtilityFunctions::print(vformat("[tts] done speaking, %.1f s of audio", voice_samples / (double)voice.sample_rate()));
+			UtilityFunctions::print(vformat("[tts] done speaking, %.1f s of audio", voice_samples / (double)voice->sample_rate()));
 		}
 		return;
 	}
@@ -892,6 +946,21 @@ json Wordspace::tool_definitions() const {
 					{ "inputSchema", { { "type", "object" },
 											 { "properties", { { "level", { { "type", "string" }, { "enum", { "max", "balanced", "performance" } } } } } },
 											 { "required", json::array({ "level" }) } } } },
+			{ { "name", "set_voice_quality" },
+					{ "description", "Switch between the 'good' voice (natural, on the GPU speech server) and the 'performance' voice "
+									 "(light, on the CPU), e.g. when the user says \"good voice\" or \"performance voice\"." },
+					{ "inputSchema", { { "type", "object" },
+											 { "properties", { { "quality", { { "type", "string" }, { "enum", { "good", "performance" } } } } } },
+											 { "required", json::array({ "quality" }) } } } },
+			{ { "name", "list_voices" },
+					{ "description", "List the voices you can speak with: installed piper voices (performance). Good-voice names are the "
+									 "speech server's, e.g. af_heart, af_bella, am_michael, bf_emma, bm_george." },
+					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
+			{ { "name", "set_voice" },
+					{ "description", "Change the voice your replies are spoken in, e.g. when the user says \"change your voice\" or names one. Use list_voices first." },
+					{ "inputSchema", { { "type", "object" },
+											 { "properties", { { "voice", { { "type", "string" }, { "description", "Voice name from list_voices, e.g. en_US-ryan-high." } } } } },
+											 { "required", json::array({ "voice" }) } } } },
 			{ { "name", "get_performance" },
 					{ "description", "Frame rate, target refresh rate, renderer, GPU and the current graphics quality." },
 					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
@@ -1007,8 +1076,45 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 		if (!wordspace::Graphics::parse(p_args.value("level", std::string()), l)) {
 			return { "level must be max, balanced or performance", true };
 		}
-		graphics.apply(l, "asked by voice");
+		graphics.apply(l, "set_graphics_quality");
+		// The good voice runs on the GPU too: performance mode frees it, max brings it back.
+		if (l == wordspace::Graphics::PERFORMANCE && voice_is_good) {
+			set_voice_quality(false);
+		} else if (l == wordspace::Graphics::MAX && voice && !voice_is_good) {
+			set_voice_quality(true);
+		}
 		return { graphics.status(), false };
+	}
+	if (p_name == "list_voices") {
+		return { { { "voices", list_voices() }, { "folder", to_std(voice_dir) } }, false };
+	}
+	if (p_name == "set_voice") {
+		std::string v = p_args.value("voice", std::string());
+		if (v.empty() || v.find('/') != std::string::npos) {
+			return { { { "error", "give a voice name" }, { "voices", list_voices() } }, true };
+		}
+		String path = voice_dir + String("/") + to_godot(v) + String(".onnx");
+		bool ok;
+		if (FileAccess::file_exists(path)) {
+			piper_model = path; // a piper (performance) voice
+			ok = set_voice_quality(false);
+		} else {
+			good_voice = to_godot(v); // a voice of the speech server (good voice)
+			ok = set_voice_quality(true) && voice_is_good;
+		}
+		if (!ok) {
+			return { { { "error", "could not use that voice" }, { "voices", list_voices() } }, true };
+		}
+		return { { { "voice", v }, { "quality", voice_is_good ? "good" : "performance" } }, false };
+	}
+	if (p_name == "set_voice_quality") {
+		bool good = p_args.value("quality", std::string()) == "good";
+		set_voice_quality(good);
+		json r = { { "quality", voice_is_good ? "good" : "performance" } };
+		if (good && !voice_is_good) {
+			r["note"] = "the good voice's speech server is not running, so the performance voice is used";
+		}
+		return { r, false };
 	}
 	if (p_name == "get_performance") {
 		return { graphics.status(), false };
