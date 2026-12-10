@@ -35,8 +35,10 @@ cmake --build build -j4   # a bare -j compiles all of godot-cpp at once and can 
 The library lands in `game/bin/`. Open `game/` in Godot 4.7 and run it, with SteamVR running for VR, or run flatscreen:
 
 ```bash
-godot --path game -- --flat
+godot --path game --xr-mode off -- --flat
 ```
+
+`--xr-mode off` stops Godot from trying OpenXR at all. Without a headset Godot falls back to flatscreen on its own; the "OpenXR failed to start" popup is turned off in the project settings.
 
 Options after `--`: `--flat` forces flatscreen, `--say="put a cube there"` sends one request from the crosshair two seconds after start (for tests), `--claude=/path/to/claude` picks a Claude Code binary (default: `claude` on PATH, then `~/.local/bin/claude`).
 
