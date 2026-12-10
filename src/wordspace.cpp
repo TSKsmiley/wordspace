@@ -57,8 +57,8 @@ const char *SYSTEM_PROMPT =
 		"normal so it rests on the surface. The text comes from speech recognition and can contain mishearings: "
 		"read it as the closest sensible command for this world (for example \"move this air\" after pointing means "
 		"\"move this there\"), and if it still makes no sense, ask in a few words instead of guessing big. "
-		"Your text replies are spoken aloud to the user and shown on their wrist, so reply in one or two short plain "
-		"sentences with no markdown, lists or code. The user waits while you work and sees each tool call as progress, "
+		"Your text replies are spoken aloud (only the first two sentences) and shown on the user's wrist, so reply in one "
+		"short plain sentence of under 20 words, with no markdown, lists or code; add detail only if asked. The user waits while you work and sees each tool call as progress, "
 		"so be quick: think briefly, and build anything made of several parts with ONE create_node call that has nested "
 		"children (a sofa is one call, not dozens of spawn_cube calls). If a request will take a while, first say in a few "
 		"words what you are about to do.";
@@ -506,6 +506,7 @@ void Wordspace::poll_claude() {
 			turn_started = uptime;
 			turn_tool_calls = 0;
 			turn_last_tool = "";
+			flush_queued_requests();
 		}
 	}
 }
@@ -514,7 +515,17 @@ void Wordspace::show_reply(const String &p_text) {
 	if (reply_label) {
 		reply_label->set_text(p_text);
 	}
-	voice.say(to_std(p_text));
+	// Speak only the start of a long reply (the wrist panel shows all of it), so a
+	// chatty answer does not keep talking for half a minute.
+	std::vector<std::string> sentences = wordspace::speakable_sentences(to_std(p_text));
+	std::string spoken;
+	for (size_t i = 0; i < sentences.size() && i < 2; i++) {
+		if (i > 0 && spoken.size() + sentences[i].size() > 220) {
+			break;
+		}
+		spoken += (i ? " " : "") + sentences[i];
+	}
+	voice.say(spoken);
 }
 
 void Wordspace::update_turn_status() {
@@ -532,6 +543,9 @@ void Wordspace::update_turn_status() {
 	}
 	if (turns_pending > 1) {
 		line += vformat("\n%d more request%s queued", turns_pending - 1, turns_pending == 2 ? "" : "s");
+	}
+	for (const QueuedRequest &q : queued_requests) {
+		line += "\nNext: \"" + q.spoken + "\"";
 	}
 	set_status("\"" + turn_request + "\"\n" + line);
 }
@@ -601,7 +615,6 @@ void Wordspace::send_with_context(const String &p_text, const json &p_pointing) 
 	if (!behavior_events.empty()) {
 		context["behavior_events"] = behavior_events;
 	}
-	behaviors.begin_turn(p_text);
 	std::string text = to_std(p_text) + "\n\n<context>" + context.dump() + "</context>";
 	{
 		json said = json::array();
@@ -615,22 +628,56 @@ void Wordspace::send_with_context(const String &p_text, const json &p_pointing) 
 		}
 		world_tools.log("speech", { { "text", to_std(p_text) }, { "pointing", said } });
 	}
-	UtilityFunctions::print("[wordspace] -> claude: ", to_godot(text));
-	if (!claude.send_user_text(text)) {
+	if (turns_pending > 0) {
+		// Claude is still working. Hold this until the turn ends, then send everything
+		// said meanwhile as ONE message, in order, so requests are not answered out of
+		// order or one at a time while the user has already moved on.
+		queued_requests.push_back({ p_text, text });
+		String list;
+		for (const QueuedRequest &q : queued_requests) {
+			list += "\n- \"" + q.spoken + "\"";
+		}
+		set_status("\"" + turn_request + "\"\nStill working. Next:" + list);
+		return;
+	}
+	dispatch_turn(p_text, text);
+}
+
+void Wordspace::dispatch_turn(const String &p_spoken, const std::string &p_message) {
+	behaviors.begin_turn(p_spoken);
+	UtilityFunctions::print("[wordspace] -> claude: ", to_godot(p_message));
+	if (!claude.send_user_text(p_message)) {
 		set_status("Claude Code is not running");
 		return;
 	}
-	if (turns_pending == 0) {
-		turn_started = uptime;
-		turn_tool_calls = 0;
-		turn_last_tool = "";
-		turn_request = p_text;
-		set_status("\"" + p_text + "\"\nThinking...");
-	} else {
-		set_status("\"" + p_text + "\"\nQueued: Claude will do this next");
-	}
+	turn_started = uptime;
+	turn_tool_calls = 0;
+	turn_last_tool = "";
+	turn_request = p_spoken;
 	turns_pending++;
+	set_status("\"" + p_spoken + "\"\nThinking...");
 	next_status_refresh = uptime + 1.0;
+}
+
+void Wordspace::flush_queued_requests() {
+	if (queued_requests.empty() || turns_pending > 0) {
+		return;
+	}
+	if (queued_requests.size() == 1) {
+		QueuedRequest q = queued_requests.front();
+		queued_requests.clear();
+		dispatch_turn(q.spoken, q.message);
+		return;
+	}
+	std::string message = "While you were working, the user said these, in order. Treat them together: a later one can "
+						  "correct or replace an earlier one, so do what the user wants now, not each one separately.\n";
+	String spoken;
+	for (size_t i = 0; i < queued_requests.size(); i++) {
+		message += "\n" + std::to_string(i + 1) + ". " + queued_requests[i].message + "\n";
+		spoken += (i ? " / " : "") + queued_requests[i].spoken;
+	}
+	queued_requests.clear();
+	dispatch_turn(spoken, message);
 }
 
 void Wordspace::setup_tts(const PackedStringArray &p_args) {

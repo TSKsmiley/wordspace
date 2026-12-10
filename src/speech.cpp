@@ -148,7 +148,15 @@ Transcript SpeechRecognizer::run(int request_id, const std::vector<float> &pcm, 
 	p.n_threads = std::max(1, std::min(8, (int)std::thread::hardware_concurrency() / 2));
 	// Bias recognition towards the short spoken commands this app gets, so
 	// "there" is not heard as "air".
-	p.initial_prompt = "Put a cube there. Move this here. Make that one red. Put these over there.";
+	std::string prompt = "Put a cube there. Move this here. Make that one red. Put these over there. "
+						 "A sofa, a rug, a lamp, a coffee table and a TV.";
+	{
+		std::lock_guard<std::mutex> lock(mutex);
+		if (!vocabulary.empty()) {
+			prompt += " " + vocabulary; // names of things in the world right now
+		}
+	}
+	p.initial_prompt = prompt.c_str();
 	// Only encode as much of the 30 s window as the clip needs (50 frames per second).
 	// This makes short commands several times faster.
 	p.audio_ctx = std::min(1500, (int)(audio.size() / 16000.0 * 50.0) + 128);
@@ -205,6 +213,11 @@ static std::string norm_word(const std::string &s) {
 		}
 	}
 	return o;
+}
+
+void SpeechRecognizer::set_vocabulary(const std::string &words) {
+	std::lock_guard<std::mutex> lock(mutex);
+	vocabulary = words.substr(0, 400);
 }
 
 void remove_repeats(std::vector<Word> &words) {

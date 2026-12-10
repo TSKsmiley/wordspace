@@ -60,6 +60,8 @@ private:
 	// Claude's reply text: spoken aloud and shown on the left wrist.
 	void show_reply(const String &p_text);
 	void update_turn_status();
+	void dispatch_turn(const String &p_spoken, const std::string &p_message);
+	void flush_queued_requests();
 	void setup_tts(const PackedStringArray &p_args);
 	void update_tts();
 	void update_controller_models();
@@ -148,6 +150,11 @@ private:
 	String turn_last_tool;
 	String turn_request;
 	double next_status_refresh = 0.0;
+	struct QueuedRequest {
+		String spoken;
+		std::string message; // with its own <context> block
+	};
+	std::vector<QueuedRequest> queued_requests; // said while Claude was busy
 
 	// Spoken replies (tts.h); --mute turns them off.
 	wordspace::PiperVoice voice;

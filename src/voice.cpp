@@ -137,7 +137,9 @@ void Wordspace::setup_voice() {
 	// Model: --model=, then user://models/, then the project's models/ folder.
 	if (model_path.is_empty()) {
 		ProjectSettings *ps = ProjectSettings::get_singleton();
-		String candidates[] = { ps->globalize_path("user://models/ggml-base.en.bin"), ps->globalize_path("res://models/ggml-base.en.bin") };
+		// small.en hears far better than base.en (rug vs rock) and is still fast on a GPU.
+		String candidates[] = { ps->globalize_path("user://models/ggml-small.en.bin"), ps->globalize_path("res://models/ggml-small.en.bin"),
+			ps->globalize_path("user://models/ggml-base.en.bin"), ps->globalize_path("res://models/ggml-base.en.bin") };
 		for (const String &c : candidates) {
 			if (FileAccess::file_exists(c)) {
 				model_path = c;
@@ -294,6 +296,15 @@ void Wordspace::talk_begin() {
 	talking = true;
 	finish_at = -1.0;
 	voice.interrupt(); // stop talking over the user
+	{
+		// Bias recognition towards the names of things in the world ("the rug", "the TV").
+		std::string names;
+		for (int i = 0; objects_root && i < objects_root->get_child_count() && names.size() < 300; i++) {
+			String n = objects_root->get_child(i)->get_name();
+			names += to_std_v(n.replace("_", " ").capitalize()) + ", ";
+		}
+		speech.set_vocabulary(names);
+	}
 	talk_start_usec = Time::get_singleton()->get_ticks_usec();
 	if (inject_audio.empty()) {
 		talk_audio_rate = mic_rate;

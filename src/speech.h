@@ -46,6 +46,8 @@ public:
 	std::vector<Transcript> take_results();
 
 	void shutdown();
+	// Extra words to bias recognition towards, e.g. the names of objects in the world.
+	void set_vocabulary(const std::string &words);
 
 private:
 	void worker_loop();
@@ -56,6 +58,7 @@ private:
 	std::mutex mutex;
 	std::condition_variable cv;
 	bool quit = false;
+	std::string vocabulary;
 	std::atomic<bool> busy{ false };
 
 	struct Job {

@@ -21,7 +21,7 @@ Target hardware is the Valve Steam Frame (standalone, SteamOS on arm64). During 
 - **Ghosts:** each pointing word leaves a ghost controller and ray, live while you talk, so you can see what Claude will get. They fade after Claude acts.
 - Claude gets the transcript plus a `<context>` block with each pointing word's ray and hit.
 
-Get the speech model once: `tools/download_model.sh` (base.en, about 140 MB, into `game/models/`).
+Get the speech model once: `tools/download_model.sh small.en` (about 470 MB, into `game/models/`; best with GPU speech). `base.en` (140 MB) is faster on CPU; the app uses small.en when both are there. Anything you say while Claude is still working waits, then goes to Claude as one message once the turn ends.
 
 ### Testing with a synthetic voice
 
