@@ -6,6 +6,10 @@ Wordspace is a VR world you build by talking. You point with a controller, say "
 
 Target hardware is the Valve Steam Frame (standalone, SteamOS on arm64). During development the app runs on a Linux PC and streams to the headset through SteamVR.
 
+[![Wordspace in action: a sofa, a TV with a power button, a spinning sofa and a sunset, all made by talking](docs/media/showcase-preview.webp)](docs/media/showcase.mp4)
+
+*Above at double speed. [Watch the full video with sound (MP4, 80 s)](docs/media/showcase.mp4): "put a sofa there", "put a TV over there", "move this over there", a power button that switches the TV, "make this one spin slowly" (Claude writes a behavior script) and "now make it sunset". It is a real Claude Code session in flatscreen mode with a synthetic voice, nothing staged; only the waits while Claude works and the pauses between lines are fast-forwarded. How it was made: [Recording a demo](#recording-a-demo).*
+
 ## How it works
 
 - **Godot 4.7** app. Everything written ahead of time is **C++** in a GDExtension (`src/`), using the official [godot-cpp](https://github.com/godotengine/godot-cpp) bindings.
@@ -33,6 +37,18 @@ godot --path game --xr-mode off -- --flat \
 ```
 
 `--hear=` plays a WAV as if spoken, 2.5 s after start. Use piper for clips if you can: whisper hears espeak's "there" as "air". `--aim=t:x,y,z;...` turns the crosshair to look at a world point at each time (seconds from the start of the clip). The pose for each word is taken 150 ms before the word starts, so switch the aim at least 150 ms before it. `--seed-cube=x,y,z` starts with a green cube.
+
+### Recording a demo
+
+The video at the top is a scripted run recorded with Godot's Movie Maker:
+
+```bash
+demo/make_clips.sh                                       # the spoken lines, with piper
+tools/record_demo.sh demo/showcase.txt /tmp/take          # run.avi + run.log, about 3 minutes
+tools/edit_demo.py demo/showcase.txt /tmp/take           # showcase.mp4 + showcase-preview.webp
+```
+
+`--demo=script.txt` runs the script (`say clip.wav aims`, `wait`, `look`, `move`, `click`, `quit`; see `demo/showcase.txt`). Each step waits until the app is idle: no speech, no Claude turn, no spoken reply. In a demo, pointing words are matched to poses on game time, so pointing still works when Movie Maker renders faster or slower than real time, and the camera turns smoothly. `record_demo.sh` uses its own world folder (`--world=showcase`) and port 7990, so it doesn't touch your default world. `edit_demo.py` plays talking and Claude's answers at normal speed, fast-forwards Claude working, overlays the spoken clips and burns in captions.
 
 ## Spoken replies, wrist panels and controllers
 
@@ -133,7 +149,7 @@ godot --path game --xr-mode off -- --flat
 
 `--xr-mode off` stops Godot from trying OpenXR at all. Without a headset Godot falls back to flatscreen on its own; the "OpenXR failed to start" popup is turned off in the project settings.
 
-Options after `--`: `--flat` forces flatscreen, `--port=7878` sets the MCP port, `--say="put a cube there"` sends one request from the crosshair two seconds after start (for tests), `--claude=/path/to/claude` picks a Claude Code binary (default: `claude` on PATH, then `~/.local/bin/claude`).
+Options after `--`: `--flat` forces flatscreen, `--port=7878` sets the MCP port, `--say="put a cube there"` sends one request from the crosshair two seconds after start (for tests), `--claude=/path/to/claude` picks a Claude Code binary (default: `claude` on PATH, then `~/.local/bin/claude`), `--world=NAME` uses the world folder `user://worlds/NAME` instead of `default`.
 
 ## Build for the Steam Frame (arm64)
 

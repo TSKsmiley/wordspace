@@ -99,6 +99,9 @@ private:
 	void clear_ghosts();
 	void add_ghost(const PointingRay &p_ray, const String &p_word);
 	void apply_aim_script(double p_t);
+	void load_demo(const String &p_path);
+	void update_demo(double p_delta);
+	void demo_log(const String &p_text) const;
 
 	wordspace::ToolResult handle_tool(const std::string &p_name, const nlohmann::json &p_args);
 	nlohmann::json tool_definitions() const;
@@ -132,7 +135,26 @@ private:
 	size_t inject_pos = 0;
 	double inject_start = -1.0;
 	std::vector<std::pair<double, Vector3>> aim_script;
+	double inject_not_before = 2.5; // the clip starts once uptime passes this
 	String pending_say; // --say="..." sends this once at startup (for automated tests)
+
+	// --demo=script.txt: a scripted run for recording videos (voice.cpp, load_demo).
+	struct DemoStep {
+		String kind; // say, wait, look, move, click, quit
+		String wav;
+		std::vector<std::pair<double, Vector3>> aims;
+		double seconds = 0.0;
+		Vector3 point;
+	};
+	std::deque<DemoStep> demo_steps;
+	bool demo_mode = false;
+	double demo_idle_since = -1.0;
+	double demo_wait_until = -1.0;
+	bool demo_has_look = false;
+	Vector3 demo_look; // the camera turns smoothly towards this
+	double demo_press_at = -1.0; // click step: Enter (the flatscreen trigger) down, then up
+	double demo_release_at = -1.0;
+	String world_res = "user://worlds/default"; // --world=NAME picks user://worlds/NAME
 	double uptime = 0.0;
 
 	XROrigin3D *origin = nullptr;

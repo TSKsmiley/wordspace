@@ -10,12 +10,15 @@
 #include <godot_cpp/classes/audio_stream_microphone.hpp>
 #include <godot_cpp/classes/box_mesh.hpp>
 #include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/input.hpp>
+#include <godot_cpp/classes/input_event_key.hpp>
 #include <godot_cpp/classes/label3d.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/classes/physics_direct_space_state3d.hpp>
 #include <godot_cpp/classes/physics_ray_query_parameters3d.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
+#include <godot_cpp/classes/scene_tree.hpp>
 #include <godot_cpp/classes/sphere_mesh.hpp>
 #include <godot_cpp/classes/standard_material3d.hpp>
 #include <godot_cpp/classes/time.hpp>
@@ -133,7 +136,9 @@ void Wordspace::setup_voice() {
 	PackedStringArray args = OS::get_singleton()->get_cmdline_user_args();
 	String hear_path;
 	for (const String &a : args) {
-		if (a.begins_with("--model=")) {
+		if (a.begins_with("--demo=")) {
+			load_demo(a.substr(7));
+		} else if (a.begins_with("--model=")) {
 			model_path = a.substr(8);
 		} else if (a.begins_with("--hear=")) {
 			hear_path = a.substr(7);
@@ -173,6 +178,9 @@ void Wordspace::setup_voice() {
 		UtilityFunctions::print("[wordspace] Whisper model loaded: ", model_path);
 	}
 
+	if (demo_mode) {
+		return; // the demo script plays its clips; no live mic
+	}
 	if (!hear_path.is_empty()) {
 		String e;
 		if (load_wav_mono(hear_path, inject_audio, inject_rate, e)) {
@@ -205,7 +213,9 @@ void Wordspace::setup_voice() {
 
 void Wordspace::record_pose() {
 	PoseSample s;
-	s.t_usec = Time::get_singleton()->get_ticks_usec();
+	// A demo runs on game time, so pointing stays right when Movie Maker renders
+	// faster or slower than real time.
+	s.t_usec = demo_mode ? (uint64_t)(uptime * 1e6) : Time::get_singleton()->get_ticks_usec();
 	s.head = camera->get_global_transform();
 	s.left = left_hand->get_global_transform();
 	s.right = right_hand->get_global_transform();
@@ -244,14 +254,162 @@ void Wordspace::apply_aim_script(double p_t) {
 		}
 	}
 	if (target) {
-		camera->look_at(*target, Vector3(0, 1, 0));
+		if (demo_mode) {
+			demo_look = *target; // update_demo turns the camera smoothly
+			demo_has_look = true;
+		} else {
+			camera->look_at(*target, Vector3(0, 1, 0));
+		}
+	}
+}
+
+// --demo=script.txt runs a scripted session for recording videos (README "Recording a
+// demo"). One step per line, '#' starts a comment:
+//   say clip.wav [t:x,y,z;t:x,y,z]   play a clip as speech, aiming as with --aim=
+//   wait 2.5                          pause before the next step
+//   look x,y,z                        turn the camera towards a point
+//   move x,y,z                        put the camera at a point
+//   click x,y,z                       turn towards a point and pull the trigger (Enter)
+//   quit                              close the app
+// A step starts once everything is idle: no speech, no Claude turn, no spoken reply.
+void Wordspace::load_demo(const String &p_path) {
+	Ref<FileAccess> f = FileAccess::open(p_path, FileAccess::READ);
+	if (f.is_null()) {
+		UtilityFunctions::push_error("[demo] cannot open " + p_path);
+		return;
+	}
+	String base = p_path.get_base_dir();
+	auto vec = [](const String &s) {
+		PackedStringArray xyz = s.split(",");
+		return xyz.size() == 3 ? Vector3(xyz[0].to_float(), xyz[1].to_float(), xyz[2].to_float()) : Vector3();
+	};
+	while (!f->eof_reached()) {
+		String line = f->get_line().get_slice("#", 0).strip_edges();
+		if (line.is_empty()) {
+			continue;
+		}
+		PackedStringArray parts = line.split(" ", false);
+		DemoStep st;
+		st.kind = parts[0];
+		if (st.kind == "say" && parts.size() >= 2) {
+			st.wav = parts[1].is_absolute_path() ? parts[1] : base.path_join(parts[1]);
+			if (parts.size() >= 3) {
+				for (const String &step : parts[2].split(";", false)) {
+					PackedStringArray tp = step.split(":");
+					if (tp.size() == 2) {
+						st.aims.push_back({ tp[0].to_float(), vec(tp[1]) });
+					}
+				}
+			}
+		} else if (st.kind == "wait" && parts.size() >= 2) {
+			st.seconds = parts[1].to_float();
+		} else if ((st.kind == "look" || st.kind == "move" || st.kind == "click") && parts.size() >= 2) {
+			st.point = vec(parts[1]);
+		} else if (st.kind != "quit") {
+			UtilityFunctions::push_warning("[demo] skipping line: " + line);
+			continue;
+		}
+		demo_steps.push_back(st);
+	}
+	demo_mode = true;
+	if (!xr_active) {
+		// On flatscreen the crosshair is the pointer; the stand-in hands only distract in a video.
+		left_hand->set_visible(false);
+		right_hand->set_visible(false);
+	}
+	UtilityFunctions::print(vformat("[demo] %d steps from %s", (int)demo_steps.size(), p_path));
+}
+
+void Wordspace::demo_log(const String &p_text) const {
+	if (demo_mode) {
+		UtilityFunctions::print(vformat("[demo t=%.2f] %s", uptime, p_text));
+	}
+}
+
+void Wordspace::update_demo(double p_delta) {
+	if (demo_has_look && camera) {
+		Transform3D cur = camera->get_global_transform();
+		if (!cur.origin.is_equal_approx(demo_look)) {
+			Basis want = cur.looking_at(demo_look, Vector3(0, 1, 0)).basis.orthonormalized();
+			double k = 1.0 - std::exp(-10.0 * p_delta);
+			camera->set_global_basis(cur.basis.orthonormalized().slerp(want, k));
+		}
+	}
+	auto enter = [](bool p_down) {
+		Ref<InputEventKey> k;
+		k.instantiate();
+		k->set_keycode(KEY_ENTER);
+		k->set_physical_keycode(KEY_ENTER);
+		k->set_pressed(p_down);
+		Input::get_singleton()->parse_input_event(k);
+	};
+	if (demo_press_at >= 0.0 && uptime >= demo_press_at) {
+		demo_press_at = -1.0;
+		enter(true);
+		demo_log("click");
+	}
+	if (demo_press_at < 0.0 && demo_release_at >= 0.0 && uptime >= demo_release_at) {
+		demo_release_at = -1.0;
+		enter(false);
+	}
+	bool busy = demo_release_at >= 0.0 || talking || finish_at >= 0.0 || !inject_audio.empty() || speech.is_busy() || turns_pending > 0 ||
+			!queued_requests.empty() || voice_speaking || voice.has_audio();
+	if (busy) {
+		demo_idle_since = -1.0;
+		return;
+	}
+	if (demo_idle_since < 0.0) {
+		demo_idle_since = uptime;
+	}
+	if (uptime < demo_wait_until || uptime - demo_idle_since < 1.5 || uptime < 3.0) {
+		return;
+	}
+	if (demo_steps.empty()) {
+		return;
+	}
+	DemoStep st = demo_steps.front();
+	demo_steps.pop_front();
+	demo_idle_since = -1.0;
+	if (st.kind == "say") {
+		String e;
+		inject_audio.clear();
+		if (!load_wav_mono(st.wav, inject_audio, inject_rate, e)) {
+			UtilityFunctions::push_error("[demo] " + e);
+			return;
+		}
+		inject_pos = 0;
+		inject_start = -1.0;
+		inject_not_before = uptime + 0.2;
+		aim_script = st.aims;
+		demo_log("say " + st.wav.get_file());
+	} else if (st.kind == "wait") {
+		demo_wait_until = uptime + st.seconds;
+		demo_log(vformat("wait %.1f", st.seconds));
+	} else if (st.kind == "look") {
+		demo_look = st.point;
+		demo_has_look = true;
+		demo_log("look");
+	} else if (st.kind == "click") {
+		demo_look = st.point;
+		demo_has_look = true;
+		demo_press_at = uptime + 0.8;
+		demo_release_at = uptime + 1.1;
+	} else if (st.kind == "move") {
+		camera->set_global_position(st.point);
+		demo_log("move");
+	} else if (st.kind == "quit") {
+		demo_log("quit");
+		get_tree()->quit();
 	}
 }
 
 void Wordspace::update_voice(double p_delta) {
+	if (demo_mode) {
+		update_demo(p_delta);
+	}
 	// Test clip: start 2.5 s after launch and feed it in real time, like a voice.
 	if (!inject_audio.empty()) {
-		if (inject_start < 0.0 && uptime > 2.5) {
+		if (inject_start < 0.0 && uptime > inject_not_before) {
 			inject_start = uptime;
 			talk_audio_rate = inject_rate;
 			talk_begin();
@@ -324,7 +482,7 @@ void Wordspace::talk_begin() {
 		}
 		speech.set_vocabulary(names);
 	}
-	talk_start_usec = Time::get_singleton()->get_ticks_usec();
+	talk_start_usec = demo_mode ? (uint64_t)(uptime * 1e6) : Time::get_singleton()->get_ticks_usec();
 	if (inject_audio.empty()) {
 		talk_audio_rate = mic_rate;
 	}
@@ -466,6 +624,7 @@ void Wordspace::on_transcript(const wordspace::Transcript &p_t) {
 		set_status("\"" + text + "\"");
 		return;
 	}
+	demo_log("heard: " + text);
 	if (p_t.text.empty()) {
 		set_status("I didn't catch that");
 		return;

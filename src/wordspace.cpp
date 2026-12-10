@@ -137,6 +137,8 @@ void Wordspace::_ready() {
 			mcp_port = a.substr(7).to_int(); // MCP server port, default 7878
 		} else if (a.begins_with("--say=")) {
 			pending_say = a.substr(6); // test request, pointed from the camera
+		} else if (a.begins_with("--world=")) {
+			world_res = "user://worlds/" + a.substr(8).validate_filename(); // a separate world folder
 		}
 	}
 	Ref<XRInterface> openxr = XRServer::get_singleton()->find_interface("OpenXR");
@@ -161,12 +163,12 @@ void Wordspace::_ready() {
 			rs.environment = we->get_environment();
 		}
 		rs.xr_active = xr_active;
-		rs.world_dir = ProjectSettings::get_singleton()->globalize_path("user://worlds/default");
+		rs.world_dir = ProjectSettings::get_singleton()->globalize_path(world_res);
 		rs.log = [this](const std::string &t, json d) { world_tools.log(t, std::move(d)); };
 		rs.status = [this](const String &t) { set_status(t); };
 		room.setup(rs);
 	}
-	behaviors.setup({ this, objects_root, camera, left_hand, right_hand, [this](const String &t) { set_status(t); }, xr_active }, "user://worlds/default");
+	behaviors.setup({ this, objects_root, camera, left_hand, right_hand, [this](const String &t) { set_status(t); }, xr_active }, world_res);
 	{
 		wordspace::WorldTools::Setup ws;
 		ws.root = this;
@@ -177,7 +179,7 @@ void Wordspace::_ready() {
 		ws.protected_nodes = { origin, camera, left_hand, right_hand, status_label, reply_label, room.visuals() };
 		ws.mcp = &mcp;
 		ws.hands_tracked = xr_active;
-		ws.world_dir = ProjectSettings::get_singleton()->globalize_path("user://worlds/default");
+		ws.world_dir = ProjectSettings::get_singleton()->globalize_path(world_res);
 		world_tools.setup(ws);
 	}
 	start_mcp();
@@ -419,10 +421,11 @@ void Wordspace::start_mcp() {
 
 void Wordspace::start_claude() {
 	// Folder Claude works in: one folder per world.
-	String world_dir = ProjectSettings::get_singleton()->globalize_path("user://worlds/default");
+	String world_dir = ProjectSettings::get_singleton()->globalize_path(world_res);
 	DirAccess::make_dir_recursive_absolute(world_dir);
 
-	String config_path = ProjectSettings::get_singleton()->globalize_path("user://wordspace_mcp.json");
+	// One config per port, so two copies of the app (say a test and a demo) can run.
+	String config_path = ProjectSettings::get_singleton()->globalize_path(vformat("user://wordspace_mcp_%d.json", mcp_port));
 	json config = { { "mcpServers", { { "wordspace", { { "type", "http" }, { "url", "http://127.0.0.1:" + std::to_string(mcp_port) + "/mcp" } } } } } };
 	Ref<FileAccess> f = FileAccess::open(config_path, FileAccess::WRITE);
 	if (f.is_null()) {
@@ -538,9 +541,11 @@ void Wordspace::poll_claude() {
 				if (btype == "text") {
 					String text = block.get("text", "");
 					UtilityFunctions::print("[claude] ", text);
+					demo_log("reply: " + text.replace("\n", " "));
 					show_reply(text);
 				} else if (btype == "tool_use") {
 					UtilityFunctions::print("[claude] tool ", block.get("name", ""), " ", JSON::stringify(block.get("input", Dictionary())));
+					demo_log("tool " + String(block.get("name", "")).replace("mcp__wordspace__", ""));
 					turn_tool_calls++;
 					turn_last_tool = String(block.get("name", "")).replace("mcp__wordspace__", "").replace("_", " ");
 					next_status_refresh = 0.0;
@@ -548,6 +553,7 @@ void Wordspace::poll_claude() {
 			}
 		} else if (type == "result") {
 			UtilityFunctions::print("[claude] turn done in ", ev.get("duration_ms", 0), " ms, error: ", ev.get("is_error", false));
+			demo_log("turn done");
 			clear_ghosts_at = uptime + 1.5;
 			behaviors.end_turn();
 			turns_pending = std::max(0, turns_pending - 1);
