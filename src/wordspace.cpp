@@ -111,6 +111,8 @@ void Wordspace::_ready() {
 	for (const String &a : user_args) {
 		if (a.begins_with("--claude=")) {
 			claude_path = a.substr(9); // e.g. a different Claude Code install
+		} else if (a.begins_with("--say=")) {
+			pending_say = a.substr(6); // test request, pointed from the camera
 		}
 	}
 	Ref<XRInterface> openxr = XRServer::get_singleton()->find_interface("OpenXR");
@@ -310,6 +312,12 @@ void Wordspace::start_claude() {
 }
 
 void Wordspace::_process(double p_delta) {
+	uptime += p_delta;
+	if (!pending_say.is_empty() && uptime > 2.0) {
+		Transform3D t = camera->get_global_transform();
+		send_request(pending_say, t.origin, -t.basis.get_column(2), "head");
+		pending_say = "";
+	}
 	if (!xr_active && camera) {
 		// Flatscreen fly camera.
 		Input *in = Input::get_singleton();

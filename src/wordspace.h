@@ -57,6 +57,8 @@ private:
 	String claude_path = "claude";
 	bool xr_active = false;
 	int next_object_id = 1;
+	String pending_say; // --say="..." sends this once at startup (for automated tests)
+	double uptime = 0.0;
 
 	XROrigin3D *origin = nullptr;
 	XRCamera3D *camera = nullptr;

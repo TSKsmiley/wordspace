@@ -38,7 +38,7 @@ The library lands in `game/bin/`. Open `game/` in Godot 4.7 and run it, with Ste
 godot --path game -- --flat
 ```
 
-Options after `--`: `--flat` forces flatscreen, `--claude=/path/to/claude` picks a Claude Code binary (default: `claude` on PATH, then `~/.local/bin/claude`).
+Options after `--`: `--flat` forces flatscreen, `--say="put a cube there"` sends one request from the crosshair two seconds after start (for tests), `--claude=/path/to/claude` picks a Claude Code binary (default: `claude` on PATH, then `~/.local/bin/claude`).
 
 ## Layout
 
