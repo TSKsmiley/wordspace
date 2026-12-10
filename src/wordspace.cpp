@@ -180,6 +180,9 @@ void Wordspace::_ready() {
 		ws.mcp = &mcp;
 		ws.hands_tracked = xr_active;
 		ws.world_dir = ProjectSettings::get_singleton()->globalize_path("user://worlds/default");
+		ws.saves_dir = ProjectSettings::get_singleton()->globalize_path("user://saves");
+		ws.run_tool = [this](const std::string &n, const json &a) { return behaviors.run_tool(n, a, [&]() { return handle_tool(n, a); }); };
+		ws.restore_last = !user_args.has("--fresh"); // --fresh: start empty instead of restoring the last session
 		world_tools.setup(ws);
 	}
 	start_mcp();
@@ -210,6 +213,7 @@ void Wordspace::_exit_tree() {
 	}
 	claude.stop();
 	mcp.stop();
+	world_tools.on_exit(); // autosave while the world is still here, before behaviors shut down
 	behaviors.shutdown();
 }
 

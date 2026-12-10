@@ -67,6 +67,7 @@ add_library(wordspace SHARED
     src/json_util.cpp
     src/world_tools.cpp
     src/world_tools_models.cpp
+    src/world_save.cpp
     src/model_import.cpp
     src/room_tools.cpp)
 
