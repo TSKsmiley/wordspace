@@ -32,7 +32,7 @@ godot --path game --xr-mode off -- --flat \
   --aim="0:0,0.15,-2;0.6:1.5,0,-3"
 ```
 
-`--hear=` plays a WAV as if spoken, 2.5 s after start. `--aim=t:x,y,z;...` turns the crosshair to look at a world point at each time (seconds from the start of the clip). `--seed-cube=x,y,z` starts with a green cube.
+`--hear=` plays a WAV as if spoken, 2.5 s after start. Use piper for clips if you can: whisper hears espeak's "there" as "air". `--aim=t:x,y,z;...` turns the crosshair to look at a world point at each time (seconds from the start of the clip). The pose for each word is taken 150 ms before the word starts, so switch the aim at least 150 ms before it. `--seed-cube=x,y,z` starts with a green cube.
 
 ## Milestone 2: live behaviors (branch `claude/project-thread-uql1x6`)
 
@@ -57,7 +57,7 @@ Tests: `tools/test_behaviors.py --godot /path/to/godot` runs the app headless wi
 
 ## Build
 
-Needs CMake 3.17+, a C++17 compiler, Godot 4.7 and Claude Code (`claude`, logged in).
+Needs CMake 3.17+, a C++17 compiler, Godot 4.7 and Claude Code (`claude`, logged in). For speech on the GPU also install the Vulkan headers, glslc and SPIRV headers (Arch: `vulkan-headers shaderc spirv-headers`); without them speech runs on the CPU.
 
 ```bash
 git clone --recursive https://github.com/TSKsmiley/wordspace

@@ -36,6 +36,7 @@ namespace {
 const uint64_t POSE_HISTORY_USEC = 15'000'000;
 const int64_t REACTION_USEC = 150'000; // people point a little before the word
 const double LIVE_PASS_SECONDS = 0.5;
+const double RELEASE_TAIL_SECONDS = 0.3; // people let go of the button as the last word ends
 
 std::string to_std_v(const String &s) {
 	CharString cs = s.utf8();
@@ -251,7 +252,7 @@ void Wordspace::update_voice(double p_delta) {
 	// Live microphone.
 	if (mic_capture.is_valid()) {
 		int n = mic_capture->get_frames_available();
-		if (talking && inject_audio.empty()) {
+		if ((talking || finish_at >= 0.0) && inject_audio.empty()) {
 			PackedVector2Array frames = mic_capture->get_buffer(n);
 			for (int i = 0; i < frames.size(); i++) {
 				talk_audio.push_back(0.5f * (frames[i].x + frames[i].y));
@@ -259,6 +260,11 @@ void Wordspace::update_voice(double p_delta) {
 		} else if (n > 0) {
 			mic_capture->clear_buffer();
 		}
+	}
+
+	if (finish_at >= 0.0 && uptime >= finish_at) {
+		finish_at = -1.0;
+		talk_finish();
 	}
 
 	// Live passes while talking, so ghosts appear as you speak.
@@ -285,6 +291,7 @@ void Wordspace::talk_begin() {
 		return;
 	}
 	talking = true;
+	finish_at = -1.0;
 	talk_start_usec = Time::get_singleton()->get_ticks_usec();
 	if (inject_audio.empty()) {
 		talk_audio_rate = mic_rate;
@@ -305,10 +312,18 @@ void Wordspace::talk_end() {
 		return;
 	}
 	talking = false;
+	finish_at = uptime + RELEASE_TAIL_SECONDS;
+	if (!mic_capture.is_valid()) {
+		// Test clip: the clip has ended, so pad with silence instead of recording.
+		talk_audio.resize(talk_audio.size() + (size_t)(talk_audio_rate * RELEASE_TAIL_SECONDS), 0.0f);
+	}
+}
+
+void Wordspace::talk_finish() {
 	if (!speech.is_loaded()) {
 		return;
 	}
-	if (talk_audio.size() < talk_audio_rate * 0.3) {
+	if (talk_audio.size() < talk_audio_rate * 0.6) {
 		set_status("Too short, hold the button while you speak");
 		return;
 	}
