@@ -1,0 +1,41 @@
+cmake_minimum_required(VERSION 3.17)
+project(wordspace LANGUAGES CXX)
+
+include(FetchContent)
+
+# godot-cpp (official C++ bindings), pinned as a git submodule
+# cpp-httplib and nlohmann/json need C++ exceptions
+set(GODOTCPP_DISABLE_EXCEPTIONS OFF CACHE BOOL "" FORCE)
+add_subdirectory(extern/godot-cpp SYSTEM)
+
+# Header-only helpers for the MCP server
+FetchContent_Declare(httplib
+    GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
+    GIT_TAG v0.18.3
+    GIT_SHALLOW TRUE)
+set(HTTPLIB_COMPILE OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_USE_OPENSSL_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_USE_ZLIB_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+set(HTTPLIB_USE_BROTLI_IF_AVAILABLE OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(json
+    URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz)
+FetchContent_MakeAvailable(httplib json)
+
+add_library(wordspace SHARED
+    src/register_types.cpp
+    src/wordspace.cpp
+    src/mcp_server.cpp
+    src/claude_session.cpp)
+
+target_link_libraries(wordspace PRIVATE godot-cpp httplib::httplib nlohmann_json::nlohmann_json)
+
+get_target_property(GODOTCPP_SUFFIX godot-cpp GODOTCPP_SUFFIX)
+set(OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/game/bin/")
+set_target_properties(wordspace PROPERTIES
+    CXX_STANDARD 17
+    CXX_EXTENSIONS OFF
+    CXX_VISIBILITY_PRESET ${GODOTCPP_SYMBOL_VISIBILITY}
+    POSITION_INDEPENDENT_CODE ON
+    LIBRARY_OUTPUT_DIRECTORY "$<1:${OUTPUT_DIR}>"
+    PREFIX "lib"
+    OUTPUT_NAME "wordspace${GODOTCPP_SUFFIX}")

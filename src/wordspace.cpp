@@ -1,0 +1,560 @@
+#include "wordspace.h"
+
+#include <godot_cpp/classes/box_mesh.hpp>
+#include <godot_cpp/classes/box_shape3d.hpp>
+#include <godot_cpp/classes/collision_shape3d.hpp>
+#include <godot_cpp/classes/dir_access.hpp>
+#include <godot_cpp/classes/directional_light3d.hpp>
+#include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/environment.hpp>
+#include <godot_cpp/classes/file_access.hpp>
+#include <godot_cpp/classes/canvas_layer.hpp>
+#include <godot_cpp/classes/input.hpp>
+#include <godot_cpp/classes/input_event_key.hpp>
+#include <godot_cpp/classes/input_event_mouse_motion.hpp>
+#include <godot_cpp/classes/label.hpp>
+#include <godot_cpp/classes/json.hpp>
+#include <godot_cpp/classes/mesh_instance3d.hpp>
+#include <godot_cpp/classes/os.hpp>
+#include <godot_cpp/classes/physics_direct_space_state3d.hpp>
+#include <godot_cpp/classes/physics_ray_query_parameters3d.hpp>
+#include <godot_cpp/classes/plane_mesh.hpp>
+#include <godot_cpp/classes/procedural_sky_material.hpp>
+#include <godot_cpp/classes/project_settings.hpp>
+#include <godot_cpp/classes/sky.hpp>
+#include <godot_cpp/classes/standard_material3d.hpp>
+#include <godot_cpp/classes/static_body3d.hpp>
+#include <godot_cpp/classes/viewport.hpp>
+#include <godot_cpp/classes/world3d.hpp>
+#include <godot_cpp/classes/world_environment.hpp>
+#include <godot_cpp/classes/xr_interface.hpp>
+#include <godot_cpp/classes/xr_server.hpp>
+#include <godot_cpp/core/class_db.hpp>
+#include <godot_cpp/variant/utility_functions.hpp>
+
+using nlohmann::json;
+using wordspace::ToolResult;
+
+namespace godot {
+
+namespace {
+
+const char *SYSTEM_PROMPT =
+		"You are the creator of Wordspace, a VR world the user is standing in. "
+		"The user talks to you by voice. Change the world only through the mcp__wordspace__ tools. "
+		"A user message may end with a <context> JSON block: `pointing` lists the controller rays for words "
+		"like 'there' or 'this', each with the hit point, surface normal and object id if the ray hit something "
+		"(hit is null if it hit nothing; then use a point about 2 m along the ray). `head` is the user's head pose. "
+		"Units are metres, Y is up. When you place an object on a surface, offset it by half its size along the hit "
+		"normal so it rests on the surface. Reply in one short sentence, because the reply is shown in the headset.";
+
+std::string to_std(const String &s) {
+	CharString cs = s.utf8();
+	return std::string(cs.get_data(), cs.length());
+}
+
+String to_godot(const std::string &s) {
+	return String::utf8(s.c_str(), (int)s.size());
+}
+
+json vec_json(const Vector3 &v) {
+	return json::array({ v.x, v.y, v.z });
+}
+
+bool json_vec(const json &j, Vector3 &out) {
+	if (!j.is_array() || j.size() != 3) {
+		return false;
+	}
+	for (int i = 0; i < 3; i++) {
+		if (!j[i].is_number()) {
+			return false;
+		}
+	}
+	out = Vector3(j[0].get<double>(), j[1].get<double>(), j[2].get<double>());
+	return true;
+}
+
+json schema_vec3(const char *desc) {
+	return { { "type", "array" }, { "items", { { "type", "number" } } }, { "minItems", 3 }, { "maxItems", 3 }, { "description", desc } };
+}
+
+} // namespace
+
+Wordspace::Wordspace() = default;
+
+Wordspace::~Wordspace() {
+	claude.stop();
+	mcp.stop();
+}
+
+void Wordspace::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_mcp_port", "port"), &Wordspace::set_mcp_port);
+	ClassDB::bind_method(D_METHOD("get_mcp_port"), &Wordspace::get_mcp_port);
+	ClassDB::bind_method(D_METHOD("set_claude_path", "path"), &Wordspace::set_claude_path);
+	ClassDB::bind_method(D_METHOD("get_claude_path"), &Wordspace::get_claude_path);
+	ClassDB::bind_method(D_METHOD("send_request", "text", "ray_origin", "ray_dir", "hand"), &Wordspace::send_request);
+	ClassDB::bind_method(D_METHOD("on_controller_button", "name", "hand"), &Wordspace::on_controller_button);
+	ADD_PROPERTY(PropertyInfo(Variant::INT, "mcp_port"), "set_mcp_port", "get_mcp_port");
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "claude_path"), "set_claude_path", "get_claude_path");
+	ADD_SIGNAL(MethodInfo("claude_event", PropertyInfo(Variant::DICTIONARY, "event")));
+}
+
+void Wordspace::_ready() {
+	if (Engine::get_singleton()->is_editor_hint()) {
+		return;
+	}
+
+	// Flatscreen mode for testing without a headset: automatic when OpenXR is not
+	// running, or forced with `-- --flat` on the command line.
+	PackedStringArray user_args = OS::get_singleton()->get_cmdline_user_args();
+	bool force_flat = user_args.has("--flat");
+	for (const String &a : user_args) {
+		if (a.begins_with("--claude=")) {
+			claude_path = a.substr(9); // e.g. a different Claude Code install
+		}
+	}
+	Ref<XRInterface> openxr = XRServer::get_singleton()->find_interface("OpenXR");
+	xr_active = !force_flat && openxr.is_valid() && openxr->is_initialized();
+	if (xr_active) {
+		get_viewport()->set_use_xr(true);
+	} else {
+		UtilityFunctions::print("[wordspace] Flatscreen mode: right-drag to look, WASD/QE to move, Space = point with the crosshair.");
+	}
+
+	build_rig();
+	build_world();
+	start_mcp();
+	start_claude();
+	set_process(true);
+	set_process_unhandled_input(true);
+}
+
+void Wordspace::_exit_tree() {
+	claude.stop();
+	mcp.stop();
+}
+
+void Wordspace::build_rig() {
+	origin = memnew(XROrigin3D);
+	origin->set_name("XROrigin3D");
+	add_child(origin);
+
+	camera = memnew(XRCamera3D);
+	camera->set_name("XRCamera3D");
+	if (!xr_active) {
+		camera->set_position(Vector3(0, 1.6, 0));
+	}
+	origin->add_child(camera);
+
+	auto make_hand = [&](const char *name, const char *tracker) {
+		XRController3D *c = memnew(XRController3D);
+		c->set_name(name);
+		c->set_tracker(tracker);
+		c->set_pose_name("aim");
+		origin->add_child(c);
+
+		// A thin pointer so you can see where the controller points.
+		MeshInstance3D *ray = memnew(MeshInstance3D);
+		Ref<BoxMesh> m;
+		m.instantiate();
+		m->set_size(Vector3(0.004, 0.004, 2.0));
+		ray->set_mesh(m);
+		ray->set_position(Vector3(0, 0, -1.0));
+		Ref<StandardMaterial3D> mat;
+		mat.instantiate();
+		mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+		mat->set_albedo(Color(0.6, 0.9, 1.0, 0.6));
+		mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+		ray->set_material_override(mat);
+		c->add_child(ray);
+
+		c->connect("button_pressed", Callable(this, "on_controller_button").bind(String(tracker)));
+		return c;
+	};
+	left_hand = make_hand("LeftHand", "left_hand");
+	right_hand = make_hand("RightHand", "right_hand");
+
+	if (!xr_active) {
+		// Crosshair: in flatscreen mode the pointing ray comes from the centre of the camera.
+		CanvasLayer *hud = memnew(CanvasLayer);
+		Label *cross = memnew(Label);
+		cross->set_text("+");
+		cross->set_anchors_and_offsets_preset(Control::PRESET_CENTER);
+		cross->set_horizontal_alignment(HORIZONTAL_ALIGNMENT_CENTER);
+		cross->set_vertical_alignment(VERTICAL_ALIGNMENT_CENTER);
+		cross->add_theme_font_size_override("font_size", 28);
+		hud->add_child(cross);
+		add_child(hud);
+	}
+
+	status_label = memnew(Label3D);
+	status_label->set_name("Status");
+	status_label->set_position(Vector3(0, -0.25, -1.0));
+	status_label->set_pixel_size(0.0012);
+	status_label->set_font_size(32);
+	status_label->set_width(900);
+	status_label->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	status_label->set_draw_flag(Label3D::FLAG_DISABLE_DEPTH_TEST, true);
+	camera->add_child(status_label);
+	set_status("Starting...");
+}
+
+void Wordspace::build_world() {
+	WorldEnvironment *we = memnew(WorldEnvironment);
+	Ref<Environment> env;
+	env.instantiate();
+	Ref<Sky> sky;
+	sky.instantiate();
+	Ref<ProceduralSkyMaterial> sky_mat;
+	sky_mat.instantiate();
+	sky->set_material(sky_mat);
+	env->set_background(Environment::BG_SKY);
+	env->set_sky(sky);
+	env->set_ambient_source(Environment::AMBIENT_SOURCE_SKY);
+	we->set_environment(env);
+	add_child(we);
+
+	DirectionalLight3D *sun = memnew(DirectionalLight3D);
+	sun->set_rotation_degrees(Vector3(-50, 30, 0));
+	add_child(sun);
+
+	StaticBody3D *floor = memnew(StaticBody3D);
+	floor->set_name("floor");
+	MeshInstance3D *floor_mesh = memnew(MeshInstance3D);
+	Ref<PlaneMesh> pm;
+	pm.instantiate();
+	pm->set_size(Vector2(20, 20));
+	floor_mesh->set_mesh(pm);
+	Ref<StandardMaterial3D> fm;
+	fm.instantiate();
+	fm->set_albedo(Color(0.35, 0.38, 0.42));
+	floor_mesh->set_material_override(fm);
+	floor->add_child(floor_mesh);
+	CollisionShape3D *floor_shape = memnew(CollisionShape3D);
+	Ref<BoxShape3D> fs;
+	fs.instantiate();
+	fs->set_size(Vector3(20, 0.1, 20));
+	floor_shape->set_shape(fs);
+	floor_shape->set_position(Vector3(0, -0.05, 0));
+	floor->add_child(floor_shape);
+	add_child(floor);
+
+	objects_root = memnew(Node3D);
+	objects_root->set_name("Objects");
+	add_child(objects_root);
+}
+
+void Wordspace::start_mcp() {
+	mcp.set_tools(tool_definitions());
+	if (!mcp.start("127.0.0.1", mcp_port)) {
+		set_status(vformat("MCP server could not open port %d", mcp_port));
+		UtilityFunctions::push_error(vformat("[wordspace] MCP server could not bind 127.0.0.1:%d", mcp_port));
+		return;
+	}
+	UtilityFunctions::print(vformat("[wordspace] MCP server on http://127.0.0.1:%d/mcp", mcp_port));
+}
+
+void Wordspace::start_claude() {
+	// Folder Claude works in: one folder per world.
+	String world_dir = ProjectSettings::get_singleton()->globalize_path("user://worlds/default");
+	DirAccess::make_dir_recursive_absolute(world_dir);
+
+	String config_path = ProjectSettings::get_singleton()->globalize_path("user://wordspace_mcp.json");
+	json config = { { "mcpServers", { { "wordspace", { { "type", "http" }, { "url", "http://127.0.0.1:" + std::to_string(mcp_port) + "/mcp" } } } } } };
+	Ref<FileAccess> f = FileAccess::open(config_path, FileAccess::WRITE);
+	if (f.is_null()) {
+		set_status("Could not write the MCP config file");
+		return;
+	}
+	f->store_string(to_godot(config.dump(2)));
+	f->close();
+
+	// Steam often launches games without ~/.local/bin on PATH.
+	String program = claude_path;
+	if (program == "claude") {
+		String local = OS::get_singleton()->get_environment("HOME") + "/.local/bin/claude";
+		if (FileAccess::file_exists(local)) {
+			program = local;
+		}
+	}
+
+	std::vector<std::string> allowed;
+	for (const json &t : tool_definitions()) {
+		allowed.push_back("mcp__wordspace__" + t["name"].get<std::string>());
+	}
+	std::string allowed_csv;
+	for (size_t i = 0; i < allowed.size(); i++) {
+		allowed_csv += (i ? "," : "") + allowed[i];
+	}
+
+	std::vector<std::string> args = {
+		"-p",
+		"--input-format", "stream-json",
+		"--output-format", "stream-json",
+		"--verbose",
+		"--mcp-config", to_std(config_path),
+		"--strict-mcp-config",
+		"--allowedTools", allowed_csv,
+		"--disallowedTools", "Bash",
+		"--append-system-prompt", SYSTEM_PROMPT,
+	};
+
+	std::string error;
+	if (!claude.start(to_std(program), args, to_std(world_dir), error)) {
+		set_status("Claude Code did not start: " + to_godot(error));
+		UtilityFunctions::push_error("[wordspace] " + to_godot(error));
+		return;
+	}
+	UtilityFunctions::print("[wordspace] Claude Code started: " + program);
+	set_status(xr_active ? "Ready. Point and pull a trigger to place a cube." : "Ready. Aim the crosshair and press Space to place a cube.");
+}
+
+void Wordspace::_process(double p_delta) {
+	if (!xr_active && camera) {
+		// Flatscreen fly camera.
+		Input *in = Input::get_singleton();
+		Vector3 move;
+		if (in->is_physical_key_pressed(KEY_W)) move.z -= 1;
+		if (in->is_physical_key_pressed(KEY_S)) move.z += 1;
+		if (in->is_physical_key_pressed(KEY_A)) move.x -= 1;
+		if (in->is_physical_key_pressed(KEY_D)) move.x += 1;
+		if (in->is_physical_key_pressed(KEY_E)) move.y += 1;
+		if (in->is_physical_key_pressed(KEY_Q)) move.y -= 1;
+		if (move != Vector3()) {
+			camera->translate(move.normalized() * 2.5 * p_delta);
+		}
+	}
+	mcp.drain([this](const std::string &name, const json &args) { return handle_tool(name, args); });
+	poll_claude();
+}
+
+void Wordspace::poll_claude() {
+	for (const std::string &line : claude.take_stderr_lines()) {
+		UtilityFunctions::print("[claude stderr] " + to_godot(line));
+	}
+	for (const std::string &line : claude.take_stdout_lines()) {
+		Variant parsed = JSON::parse_string(to_godot(line));
+		if (parsed.get_type() != Variant::DICTIONARY) {
+			UtilityFunctions::print("[claude] " + to_godot(line));
+			continue;
+		}
+		Dictionary ev = parsed;
+		emit_signal("claude_event", ev);
+		String type = ev.get("type", "");
+
+		if (type == "system" && String(ev.get("subtype", "")) == "init") {
+			UtilityFunctions::print("[claude] session ", ev.get("session_id", ""), ", MCP servers: ", JSON::stringify(ev.get("mcp_servers", Array())));
+		} else if (type == "assistant") {
+			Dictionary msg = ev.get("message", Dictionary());
+			Array content = msg.get("content", Array());
+			for (int i = 0; i < content.size(); i++) {
+				Dictionary block = content[i];
+				String btype = block.get("type", "");
+				if (btype == "text") {
+					String text = block.get("text", "");
+					UtilityFunctions::print("[claude] ", text);
+					set_status(text);
+				} else if (btype == "tool_use") {
+					UtilityFunctions::print("[claude] tool ", block.get("name", ""), " ", JSON::stringify(block.get("input", Dictionary())));
+				}
+			}
+		} else if (type == "result") {
+			UtilityFunctions::print("[claude] turn done in ", ev.get("duration_ms", 0), " ms, error: ", ev.get("is_error", false));
+		}
+	}
+}
+
+void Wordspace::set_status(const String &p_text) {
+	if (status_label) {
+		status_label->set_text(p_text);
+	}
+}
+
+void Wordspace::on_controller_button(const String &p_name, const String &p_hand) {
+	if (p_name != "trigger_click" && p_name != "ax_button") {
+		return;
+	}
+	XRController3D *c = p_hand == "left_hand" ? left_hand : right_hand;
+	Transform3D t = c->get_global_transform();
+	send_request("Put a cube there.", t.origin, -t.basis.get_column(2), p_hand);
+}
+
+void Wordspace::_unhandled_input(const Ref<InputEvent> &p_event) {
+	if (!xr_active) {
+		const InputEventMouseMotion *mm = Object::cast_to<InputEventMouseMotion>(p_event.ptr());
+		if (mm && (mm->get_button_mask().has_flag(MOUSE_BUTTON_MASK_RIGHT))) {
+			Vector3 rot = camera->get_rotation();
+			rot.y -= mm->get_relative().x * 0.004;
+			rot.x = Math::clamp(rot.x - mm->get_relative().y * 0.004, -1.5, 1.5);
+			camera->set_rotation(rot);
+			return;
+		}
+	}
+	const InputEventKey *key = Object::cast_to<InputEventKey>(p_event.ptr());
+	if (key && key->is_pressed() && !key->is_echo() && key->get_keycode() == KEY_SPACE) {
+		Transform3D t = camera->get_global_transform();
+		send_request("Put a cube there.", t.origin, -t.basis.get_column(2), "head");
+	}
+}
+
+void Wordspace::send_request(const String &p_text, const Vector3 &p_ray_origin, const Vector3 &p_ray_dir, const String &p_hand) {
+	Vector3 dir = p_ray_dir.normalized();
+	json hit = nullptr;
+
+	Ref<PhysicsRayQueryParameters3D> q = PhysicsRayQueryParameters3D::create(p_ray_origin, p_ray_origin + dir * 50.0);
+	Dictionary r = get_world_3d()->get_direct_space_state()->intersect_ray(q);
+	if (!r.is_empty()) {
+		Vector3 point = r["position"];
+		Vector3 normal = r["normal"];
+		Object *collider = r["collider"];
+		Node *n = Object::cast_to<Node>(collider);
+		hit = {
+			{ "point", vec_json(point) },
+			{ "normal", vec_json(normal) },
+			{ "object_id", n ? to_std(String(n->get_name())) : "" },
+			{ "distance", (point - p_ray_origin).length() },
+		};
+	}
+
+	Transform3D head = camera->get_global_transform();
+	json context = {
+		{ "pointing", json::array({ {
+							  { "word", "there" },
+							  { "hand", to_std(p_hand) },
+							  { "ray", { { "origin", vec_json(p_ray_origin) }, { "direction", vec_json(dir) } } },
+							  { "hit", hit },
+					  } }) },
+		{ "head", { { "position", vec_json(head.origin) }, { "forward", vec_json(-head.basis.get_column(2)) } } },
+	};
+
+	std::string text = to_std(p_text) + "\n\n<context>" + context.dump() + "</context>";
+	UtilityFunctions::print("[wordspace] -> claude: ", to_godot(text));
+	if (!claude.send_user_text(text)) {
+		set_status("Claude Code is not running");
+		return;
+	}
+	set_status("Thinking...");
+}
+
+json Wordspace::tool_definitions() const {
+	return json::array({
+			{ { "name", "spawn_cube" },
+					{ "description", "Create a cube in the world. Returns its id." },
+					{ "inputSchema", { { "type", "object" },
+											 { "properties", { { "position", schema_vec3("Centre of the cube in world space, metres.") },
+																	 { "size", { { "type", "number" }, { "description", "Edge length in metres. Default 0.3." } } },
+																	 { "color", { { "type", "string" }, { "description", "Colour name or #rrggbb. Default red." } } } } },
+											 { "required", json::array({ "position" }) } } } },
+			{ { "name", "move_object" },
+					{ "description", "Move an object so its centre is at a new position." },
+					{ "inputSchema", { { "type", "object" },
+											 { "properties", { { "id", { { "type", "string" } } }, { "position", schema_vec3("New centre, metres.") } } },
+											 { "required", json::array({ "id", "position" }) } } } },
+			{ { "name", "delete_object" },
+					{ "description", "Remove an object from the world." },
+					{ "inputSchema", { { "type", "object" },
+											 { "properties", { { "id", { { "type", "string" } } } } },
+											 { "required", json::array({ "id" }) } } } },
+			{ { "name", "list_objects" },
+					{ "description", "List every object you created, with id, position, size and colour." },
+					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
+			{ { "name", "get_user_pose" },
+					{ "description", "Where the user's head and hands are right now." },
+					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
+	});
+}
+
+Node3D *Wordspace::find_object(const String &p_id) const {
+	return Object::cast_to<Node3D>(objects_root->get_node_or_null(NodePath(p_id)));
+}
+
+json Wordspace::describe_object(Node3D *p_obj) const {
+	return {
+		{ "id", to_std(String(p_obj->get_name())) },
+		{ "type", "cube" },
+		{ "position", vec_json(p_obj->get_global_position()) },
+		{ "size", (double)p_obj->get_meta("size", 0.3) },
+		{ "color", to_std(String(p_obj->get_meta("color", ""))) },
+	};
+}
+
+ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args) {
+	if (p_name == "spawn_cube") {
+		Vector3 pos;
+		if (!json_vec(p_args.value("position", json()), pos)) {
+			return { "position must be [x, y, z]", true };
+		}
+		double size = p_args.value("size", 0.3);
+		if (size <= 0.0 || size > 20.0) {
+			return { "size must be between 0 and 20 metres", true };
+		}
+		String color_name = to_godot(p_args.value("color", std::string("#e04040")));
+		Color color = Color::from_string(color_name, Color::named(color_name, Color(0.88, 0.25, 0.25)));
+
+		StaticBody3D *body = memnew(StaticBody3D);
+		String id = vformat("cube_%d", next_object_id++);
+		body->set_name(id);
+		MeshInstance3D *mi = memnew(MeshInstance3D);
+		Ref<BoxMesh> mesh;
+		mesh.instantiate();
+		mesh->set_size(Vector3(size, size, size));
+		mi->set_mesh(mesh);
+		Ref<StandardMaterial3D> mat;
+		mat.instantiate();
+		mat->set_albedo(color);
+		mi->set_material_override(mat);
+		body->add_child(mi);
+		CollisionShape3D *cs = memnew(CollisionShape3D);
+		Ref<BoxShape3D> shape;
+		shape.instantiate();
+		shape->set_size(Vector3(size, size, size));
+		cs->set_shape(shape);
+		body->add_child(cs);
+		body->set_meta("size", size);
+		body->set_meta("color", "#" + color.to_html(false));
+		objects_root->add_child(body);
+		body->set_global_position(pos);
+		return { describe_object(body), false };
+	}
+	if (p_name == "move_object") {
+		Node3D *obj = find_object(to_godot(p_args.value("id", std::string())));
+		Vector3 pos;
+		if (!obj) {
+			return { "no object with that id", true };
+		}
+		if (!json_vec(p_args.value("position", json()), pos)) {
+			return { "position must be [x, y, z]", true };
+		}
+		obj->set_global_position(pos);
+		return { describe_object(obj), false };
+	}
+	if (p_name == "delete_object") {
+		Node3D *obj = find_object(to_godot(p_args.value("id", std::string())));
+		if (!obj) {
+			return { "no object with that id", true };
+		}
+		objects_root->remove_child(obj);
+		obj->queue_free();
+		return { "deleted", false };
+	}
+	if (p_name == "list_objects") {
+		json out = json::array();
+		for (int i = 0; i < objects_root->get_child_count(); i++) {
+			Node3D *obj = Object::cast_to<Node3D>(objects_root->get_child(i));
+			if (obj) {
+				out.push_back(describe_object(obj));
+			}
+		}
+		return { out, false };
+	}
+	if (p_name == "get_user_pose") {
+		auto pose = [](Node3D *n) {
+			Transform3D t = n->get_global_transform();
+			return json{ { "position", vec_json(t.origin) }, { "forward", vec_json(-t.basis.get_column(2)) } };
+		};
+		return { { { "head", pose(camera) }, { "left_hand", pose(left_hand) }, { "right_hand", pose(right_hand) } }, false };
+	}
+	return { "unknown tool: " + p_name, true };
+}
+
+} // namespace godot
