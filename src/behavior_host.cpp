@@ -1124,10 +1124,70 @@ ToolResult BehaviorHost::tool_test_input(const json &p_args) {
 // ---------------------------------------------------------------------------
 // Undo
 
+// Node::duplicate() shares resources, so a material or environment edited in place
+// would change the snapshot too. Copy the small ones; keep textures, imported
+// meshes, sounds and scripts shared (they are big and tools replace, not edit, them).
+static Ref<Resource> copy_resource(const Ref<Resource> &p_res, int p_depth);
+
+static void copy_object_resources(Object *p_obj, int p_depth) {
+	if (p_depth > 4) {
+		return;
+	}
+	TypedArray<Dictionary> props = p_obj->get_property_list();
+	for (int i = 0; i < props.size(); i++) {
+		Dictionary d = props[i];
+		if (int(d["type"]) != Variant::OBJECT || !(int(d["usage"]) & PROPERTY_USAGE_STORAGE)) {
+			continue;
+		}
+		StringName name = d["name"];
+		Ref<Resource> r = p_obj->get(name);
+		if (r.is_valid()) {
+			Ref<Resource> c = copy_resource(r, p_depth + 1);
+			if (c != r) {
+				p_obj->set(name, c);
+			}
+		}
+	}
+}
+
+static Ref<Resource> copy_resource(const Ref<Resource> &p_res, int p_depth) {
+	static const char *shared[] = { "Texture", "ArrayMesh", "ImporterMesh", "AudioStream", "Script", "PackedScene", "Image", "Font", "Animation", "AnimationLibrary", "Skin" };
+	for (const char *cls : shared) {
+		if (p_res->is_class(cls)) {
+			return p_res;
+		}
+	}
+	Ref<Resource> c = p_res->duplicate(false);
+	if (c.is_valid()) {
+		copy_object_resources(c.ptr(), p_depth);
+	}
+	return c.is_valid() ? c : p_res;
+}
+
+static void copy_tree_resources(Node *p_node) {
+	copy_object_resources(p_node, 0);
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		copy_tree_resources(p_node->get_child(i));
+	}
+}
+
 BehaviorHost::Snapshot BehaviorHost::capture() {
 	Snapshot s;
 	s.objects = links.objects_root ? links.objects_root->duplicate() : nullptr;
 	s.world = world_root ? world_root->duplicate() : nullptr;
+	// Scenery (sky, sun, floor and anything else made at the top level) is part of the world too.
+	for (int i = 0; links.root && i < links.root->get_child_count(); i++) {
+		Node *c = links.root->get_child(i);
+		if (c->has_meta("wordspace_scenery")) {
+			Node *copy = c->duplicate();
+			copy->set_meta("wordspace_scenery", true);
+			copy_tree_resources(copy);
+			s.scenery.push_back({ i, copy });
+		}
+	}
+	if (s.objects) {
+		copy_tree_resources(s.objects);
+	}
 	s.files = read_behavior_files();
 	// Behaviors come back fresh: drop what they spawned and their script state, since
 	// _ready() runs again on restore and would otherwise spawn everything twice.
@@ -1165,6 +1225,10 @@ void BehaviorHost::free_snapshot(Snapshot &p_s) {
 		memdelete(p_s.world);
 		p_s.world = nullptr;
 	}
+	for (auto &sc : p_s.scenery) {
+		memdelete(sc.second);
+	}
+	p_s.scenery.clear();
 	p_s.files.clear();
 }
 
@@ -1186,6 +1250,23 @@ void BehaviorHost::restore(Snapshot &p_s) {
 	};
 	swap_children(links.objects_root, p_s.objects);
 	swap_children(world_root, p_s.world);
+
+	// Scenery: drop what is there now (including anything made since), put the saved nodes back in place.
+	if (links.root) {
+		for (int i = links.root->get_child_count() - 1; i >= 0; i--) {
+			Node *c = links.root->get_child(i);
+			if (c->has_meta("wordspace_scenery")) {
+				links.root->remove_child(c);
+				c->queue_free();
+			}
+		}
+		for (auto &sc : p_s.scenery) {
+			links.root->add_child(sc.second);
+			links.root->move_child(sc.second, MIN(sc.first, links.root->get_child_count() - 1));
+			sc.second = nullptr;
+		}
+		p_s.scenery.clear();
+	}
 
 	// Files: put back the saved versions, remove files made since.
 	std::map<std::string, std::string> now = read_behavior_files();
