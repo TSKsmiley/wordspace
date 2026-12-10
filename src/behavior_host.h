@@ -72,6 +72,7 @@ public:
 		Node3D *left_hand = nullptr;
 		Node3D *right_hand = nullptr;
 		std::function<void(const String &)> set_status;
+		bool xr = false; // false: flatscreen, input comes from mouse and keys
 	};
 
 	BehaviorHost();
@@ -100,6 +101,15 @@ public:
 	// Extra system prompt text and the Claude Code permission rules for the sandbox.
 	static std::string system_prompt();
 	static std::vector<std::string> allowed_tools();
+	static std::string claude_settings();
+
+	// Library of prefabs and saved items (library.cpp). Saved items live in user://library/, shared by all worlds.
+	// For world save/load: export_behaviors takes the Behavior nodes out of a subtree (call it on a copy)
+	// and returns [{node_path, script, params, source, behavior_id, enabled}]; restore_behaviors writes
+	// missing scripts into this world's behaviors/ and attaches them again through the checked path.
+	nlohmann::json export_behaviors(Node *p_subtree);
+	bool restore_behaviors(Node *p_subtree, const nlohmann::json &p_list, std::string &r_error);
+	bool is_xr() const { return links.xr; }
 
 	// Used by Behavior nodes.
 	void register_behavior(Behavior *p_b);
@@ -109,6 +119,18 @@ public:
 	Transform3D head_transform() const;
 	Transform3D hand_transform(const String &p_side) const;
 	void add_note(Behavior *p_b, const String &p_text);
+
+	// Controller input for behaviors. hand: "left", "right" or "any".
+	// button: "trigger", "grip", "a"/"x", "b"/"y", "menu" or "stick" (click).
+	bool input_pressed(const String &p_button, const String &p_hand);
+	bool input_just_pressed(const String &p_button, const String &p_hand);
+	bool input_just_released(const String &p_button, const String &p_hand);
+	double input_value(const String &p_button, const String &p_hand);
+	Vector2 input_stick(const String &p_hand);
+	Dictionary aim_ray(const String &p_hand);
+	Dictionary aim_hit(const String &p_hand, double p_max_distance);
+	String pointing_hand(Node3D *p_node, const String &p_hand);
+	void rumble(const String &p_hand, double p_strength, double p_seconds);
 	void log_event(const String &p_type, const Dictionary &p_data);
 
 	// Watchdog limits.
@@ -162,6 +184,33 @@ private:
 	void write_api_doc();
 	void hang_watch();
 
+	enum { BTN_TRIGGER, BTN_GRIP, BTN_AX, BTN_BY, BTN_MENU, BTN_STICK, BTN_COUNT };
+	struct HandInput {
+		bool down[BTN_COUNT] = {};
+		float value[BTN_COUNT] = {};
+		Vector2 stick;
+	};
+	struct HitCache {
+		uint64_t frame = 0;
+		bool hit = false;
+		double max_distance = 0.0;
+		Vector3 from, to, position, normal;
+		uint64_t collider = 0; // ObjectID
+	};
+	void update_input();
+	int button_index(const String &p_button) const;
+	int hand_mask(const String &p_hand) const; // bit 0 left, bit 1 right
+	Transform3D aim_transform(int p_hand) const;
+	const HitCache &raycast(int p_hand, double p_max_distance);
+	bool ray_hits_node(int p_hand, Node3D *p_node, double p_max_distance);
+	wordspace::ToolResult tool_test_input(const nlohmann::json &p_args);
+	wordspace::ToolResult tool_list_prefabs(const nlohmann::json &p_args);
+	wordspace::ToolResult tool_insert_prefab(const nlohmann::json &p_args);
+	wordspace::ToolResult tool_save_prefab(const nlohmann::json &p_args);
+	Transform3D placement(const Vector3 &p_position, const Vector3 &p_normal) const;
+	String unique_object_id(const String &p_base) const;
+
+	nlohmann::json attach_script(Node3D *p_target, const std::string &p_rel, const Dictionary &p_params, bool &r_ok);
 	wordspace::ToolResult tool_attach(const nlohmann::json &p_args);
 	wordspace::ToolResult tool_detach(const nlohmann::json &p_args);
 	wordspace::ToolResult tool_list(const nlohmann::json &p_args);
@@ -178,6 +227,10 @@ private:
 	std::string sandbox_prefix; // "user://worlds/default/"
 	bool ready = false;
 	bool test_tools = false;
+	uint64_t frame = 0;
+	HandInput input_now[2], input_before[2];
+	HitCache hits[2];
+	int test_input[2][BTN_COUNT]; // --test-tools overrides: -1 none, 0 up, 1 down
 	double uptime = 0.0;
 	double next_scan = 0.0;
 	int next_behavior_number = 1;

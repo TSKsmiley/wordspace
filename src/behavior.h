@@ -46,6 +46,20 @@ public:
 	void note(const String &p_text);
 	void log_event(const String &p_type, const Dictionary &p_data);
 
+	// Controller input (see BehaviorHost). In flatscreen: left mouse/Enter = trigger,
+	// F = grip, 1 = a/x, 2 = b/y, Tab = menu, 3 = stick click, arrows = stick, crosshair = aim.
+	bool is_pressed(const String &p_button, const String &p_hand) const;
+	bool just_pressed(const String &p_button, const String &p_hand) const;
+	bool just_released(const String &p_button, const String &p_hand) const;
+	double get_value(const String &p_button, const String &p_hand) const;
+	Vector2 get_stick(const String &p_hand) const;
+	Dictionary aim_ray(const String &p_hand) const;
+	Dictionary aim_hit(const String &p_hand, double p_max_distance) const;
+	bool is_pointing_at(Node3D *p_node, const String &p_hand) const;
+	String pointing_hand(Node3D *p_node, const String &p_hand) const;
+	bool clicked(Node3D *p_node, const String &p_button, const String &p_hand) const;
+	void rumble(const String &p_hand, double p_strength, double p_seconds);
+
 	// Watchdog bookkeeping (not saved).
 	double elapsed = 0.0;
 	double avg_usec = 0.0; // smoothed tick time

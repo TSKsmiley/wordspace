@@ -36,6 +36,17 @@ void Behavior::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("list_objects"), &Behavior::list_objects);
 	ClassDB::bind_method(D_METHOD("note", "text"), &Behavior::note);
 	ClassDB::bind_method(D_METHOD("log_event", "type", "data"), &Behavior::log_event, DEFVAL(Dictionary()));
+	ClassDB::bind_method(D_METHOD("is_pressed", "button", "hand"), &Behavior::is_pressed, DEFVAL("trigger"), DEFVAL("any"));
+	ClassDB::bind_method(D_METHOD("just_pressed", "button", "hand"), &Behavior::just_pressed, DEFVAL("trigger"), DEFVAL("any"));
+	ClassDB::bind_method(D_METHOD("just_released", "button", "hand"), &Behavior::just_released, DEFVAL("trigger"), DEFVAL("any"));
+	ClassDB::bind_method(D_METHOD("get_value", "button", "hand"), &Behavior::get_value, DEFVAL("trigger"), DEFVAL("any"));
+	ClassDB::bind_method(D_METHOD("get_stick", "hand"), &Behavior::get_stick, DEFVAL("any"));
+	ClassDB::bind_method(D_METHOD("aim_ray", "hand"), &Behavior::aim_ray, DEFVAL("right"));
+	ClassDB::bind_method(D_METHOD("aim_hit", "hand", "max_distance"), &Behavior::aim_hit, DEFVAL("right"), DEFVAL(20.0));
+	ClassDB::bind_method(D_METHOD("is_pointing_at", "node", "hand"), &Behavior::is_pointing_at, DEFVAL(Variant()), DEFVAL("any"));
+	ClassDB::bind_method(D_METHOD("pointing_hand", "node", "hand"), &Behavior::pointing_hand, DEFVAL(Variant()), DEFVAL("any"));
+	ClassDB::bind_method(D_METHOD("clicked", "node", "button", "hand"), &Behavior::clicked, DEFVAL(Variant()), DEFVAL("trigger"), DEFVAL("any"));
+	ClassDB::bind_method(D_METHOD("rumble", "hand", "strength", "seconds"), &Behavior::rumble, DEFVAL("any"), DEFVAL(0.5), DEFVAL(0.1));
 
 	// Storage only: kept by duplicate() (undo snapshots), hidden from the inspector.
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "behavior_id", PROPERTY_HINT_NONE, "", PROPERTY_USAGE_STORAGE), "set_behavior_id", "get_behavior_id");
@@ -179,6 +190,80 @@ void Behavior::log_event(const String &p_type, const Dictionary &p_data) {
 		Dictionary d = p_data.duplicate();
 		d["behavior_id"] = behavior_id;
 		h->log_event(p_type, d);
+	}
+}
+
+// --- controller input ---------------------------------------------------
+
+#define HOST_OR(fallback)                         \
+	BehaviorHost *h = BehaviorHost::get_singleton(); \
+	if (!h) {                                     \
+		return fallback;                          \
+	}
+
+bool Behavior::is_pressed(const String &p_button, const String &p_hand) const {
+	HOST_OR(false);
+	return h->input_pressed(p_button, p_hand);
+}
+
+bool Behavior::just_pressed(const String &p_button, const String &p_hand) const {
+	HOST_OR(false);
+	return h->input_just_pressed(p_button, p_hand);
+}
+
+bool Behavior::just_released(const String &p_button, const String &p_hand) const {
+	HOST_OR(false);
+	return h->input_just_released(p_button, p_hand);
+}
+
+double Behavior::get_value(const String &p_button, const String &p_hand) const {
+	HOST_OR(0.0);
+	return h->input_value(p_button, p_hand);
+}
+
+Vector2 Behavior::get_stick(const String &p_hand) const {
+	HOST_OR(Vector2());
+	return h->input_stick(p_hand);
+}
+
+Dictionary Behavior::aim_ray(const String &p_hand) const {
+	HOST_OR(Dictionary());
+	return h->aim_ray(p_hand);
+}
+
+Dictionary Behavior::aim_hit(const String &p_hand, double p_max_distance) const {
+	HOST_OR(Dictionary());
+	return h->aim_hit(p_hand, p_max_distance);
+}
+
+String Behavior::pointing_hand(Node3D *p_node, const String &p_hand) const {
+	HOST_OR(String());
+	return h->pointing_hand(p_node ? p_node : get_target(), p_hand);
+}
+
+bool Behavior::is_pointing_at(Node3D *p_node, const String &p_hand) const {
+	return !pointing_hand(p_node, p_hand).is_empty();
+}
+
+bool Behavior::clicked(Node3D *p_node, const String &p_button, const String &p_hand) const {
+	HOST_OR(false);
+	Node3D *node = p_node ? p_node : get_target();
+	// A press counts for the hand that pressed it, and only if that hand points at the node.
+	for (const char *side : { "left", "right" }) {
+		String hand = side;
+		if (p_hand != "any" && !p_hand.to_lower().begins_with(hand.left(1))) {
+			continue;
+		}
+		if (h->input_just_pressed(p_button, hand) && !h->pointing_hand(node, hand).is_empty()) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void Behavior::rumble(const String &p_hand, double p_strength, double p_seconds) {
+	if (BehaviorHost *h = BehaviorHost::get_singleton()) {
+		h->rumble(p_hand, p_strength, p_seconds);
 	}
 }
 
