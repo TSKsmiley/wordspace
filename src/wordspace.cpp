@@ -294,16 +294,38 @@ void Wordspace::build_rig() {
 		l->set_width(width);
 		l->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 		l->set_draw_flag(Label3D::FLAG_DISABLE_DEPTH_TEST, true);
-		l->set_billboard_mode(xr_active ? BaseMaterial3D::BILLBOARD_ENABLED : BaseMaterial3D::BILLBOARD_DISABLED);
+		l->set_billboard_mode(BaseMaterial3D::BILLBOARD_DISABLED);
+		l->set_draw_flag(Label3D::FLAG_DOUBLE_SIDED, false); // readable only from the front
 		l->set_layer_mask(wordspace::WorldTools::HUD_LAYER); // left out of capture_view screenshots
 		parent->add_child(l);
 		return l;
 	};
 	if (xr_active) {
-		// Above the back of the controller, by the wrist.
-		status_label = make_panel("Status", right_hand, Vector3(0, 0.06, 0.13), 0.00035, 520);
-		reply_label = make_panel("Reply", left_hand, Vector3(0, 0.08, 0.13), 0.00035, 620);
-		reply_label->set_vertical_alignment(VERTICAL_ALIGNMENT_BOTTOM);
+		// Lying on the back of each hand, read like a watch: the text faces out of the
+		// back of the hand and its top points towards the fingers. The panels follow
+		// the grip pose, which is fixed to the hand (+X is to the right for both hands,
+		// so the back of the left hand faces -X and the back of the right hand +X).
+		auto make_wrist = [&](const char *name, const char *tracker) {
+			XRController3D *w = memnew(XRController3D);
+			w->set_name(name);
+			w->set_tracker(tracker);
+			w->set_pose_name("grip");
+			origin->add_child(w);
+			return w;
+		};
+		XRController3D *left_wrist = make_wrist("LeftWrist", "left_hand");
+		XRController3D *right_wrist = make_wrist("RightWrist", "right_hand");
+		const Vector3 up(0, 0, -1); // towards the fingers
+		auto back_of_hand = [&](Label3D *l, float side) {
+			Vector3 normal(side, 0, 0);
+			Vector3 right = up.cross(normal);
+			l->set_basis(Basis(right, up, normal)); // columns: x = right, y = up, z = facing
+			l->set_position(normal * 0.045 + Vector3(0, 0, 0.03));
+		};
+		status_label = make_panel("Status", right_wrist, Vector3(), 0.00025, 520);
+		back_of_hand(status_label, 1.0f);
+		reply_label = make_panel("Reply", left_wrist, Vector3(), 0.00025, 560);
+		back_of_hand(reply_label, -1.0f);
 	} else {
 		status_label = make_panel("Status", camera, Vector3(0, -0.25, -1.0), 0.0012, 900);
 		reply_label = make_panel("Reply", camera, Vector3(0, 0.32, -1.0), 0.0010, 1100);
