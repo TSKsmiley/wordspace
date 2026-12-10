@@ -269,6 +269,7 @@ bool Download::fail(const std::string &p_err) {
 bool Download::open(const std::string &p_url) {
 	current_url = p_url;
 	data.clear();
+	body_length = -1;
 	String u = to_godot(p_url);
 	bool tls;
 	if (u.begins_with("https://")) {
@@ -337,6 +338,13 @@ bool Download::poll(double p_delta) {
 		return true;
 	}
 	if (st != HTTPClient::STATUS_BODY && st != HTTPClient::STATUS_CONNECTED && st != HTTPClient::STATUS_DISCONNECTED) {
+		// Servers that close the connection right after the body (HTTP/1.0) can land here
+		// with the whole file already read.
+		if (st == HTTPClient::STATUS_CONNECTION_ERROR && body_length > 0 && data.size() == body_length) {
+			done_ok = true;
+			http.unref();
+			return false;
+		}
 		return fail("connection error (status " + std::to_string((int)st) + ")");
 	}
 	if (!http->has_response()) {
@@ -366,7 +374,8 @@ bool Download::poll(double p_delta) {
 		return fail("HTTP " + std::to_string(code));
 	}
 	if (st == HTTPClient::STATUS_BODY) {
-		if (http->get_response_body_length() > MAX_BYTES) {
+		body_length = http->get_response_body_length();
+		if (body_length > MAX_BYTES) {
 			return fail("the file is too big (max 200 MB)");
 		}
 		data.append_array(http->read_response_body_chunk());

@@ -96,13 +96,32 @@ private:
 		nlohmann::json info;
 	};
 	std::vector<Capture> captures;
+	// A tool call waiting on downloads (world_tools_models.cpp for the model library).
 	struct PendingImport {
 		uint64_t token;
 		std::unique_ptr<Download> download;
 		nlohmann::json args;
+		enum Kind { URL, CATALOG, LIBRARY_FILES, LIBRARY_FETCH } kind = URL;
+		std::vector<std::pair<std::string, godot::String>> queue; // (url, destination file), front = downloading
+		godot::String main_file;
 	};
 	std::vector<PendingImport> imports;
 	void finish_import(PendingImport &p);
+	bool step_job(PendingImport &p); // a download finished; false when the job is done
+
+	// Model library (Poly Haven, CC0): catalog fetched once, searched locally.
+	struct LibraryAsset {
+		std::string id, name, category;
+		std::vector<std::string> tags;
+		int64_t downloads = 0;
+	};
+	std::vector<LibraryAsset> catalog;
+	bool catalog_loaded = false;
+	ToolResult search_models(const nlohmann::json &a);
+	nlohmann::json run_search(const nlohmann::json &a) const;
+	ToolResult import_library_model(const nlohmann::json &a);
+	godot::String library_dir(const std::string &p_id) const;
+	ToolResult defer_download(const std::string &p_url, PendingImport::Kind p_kind, const nlohmann::json &a);
 	uint64_t next_token = 1;
 
 	// What the head (0), left hand (1) and right hand (2) are aimed at, logged after a short dwell.

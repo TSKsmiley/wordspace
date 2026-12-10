@@ -149,8 +149,10 @@ json WorldTools::definitions() {
 														{ "height", num_prop("Pixels, max 1280. Default 512.") },
 														{ "include_hud", bool_prop("Also show the user's status and wrist panels. Default false.") } }) } },
 			{ { "name", "import_model" },
-					{ "description", "Bring any 3D model into the world: glTF/GLB (with materials, textures, animations) or OBJ (with MTL colours/textures), from a URL, a file path, or text you write yourself (OBJ text, or glTF JSON with embedded data: URIs). It is scaled and placed for you, and gets colliders so the user can point at it. Downloads are saved under models/ in the world folder so you can reuse them by path." },
-					{ "inputSchema", obj_schema({ { "url", str_prop("http(s) URL of a .glb, .gltf (self-contained) or .obj file.") },
+					{ "description", "Bring any 3D model into the world: a library model from search_models, or glTF/GLB (with materials, textures, animations) or OBJ (with MTL colours/textures) from a URL, a file path, or text you write yourself (OBJ text, or glTF JSON with embedded data: URIs). It is scaled and placed for you, and gets colliders so the user can point at it. Downloads are saved under models/ in the world folder so you can reuse them by path." },
+					{ "inputSchema", obj_schema({ { "library_id", str_prop("Id of a model from search_models (real-world scale, textured, CC0).") },
+														{ "resolution", str_prop("Texture resolution for library models, e.g. \"1k\" (default) or \"2k\".") },
+														{ "url", str_prop("http(s) URL of a .glb, .gltf (self-contained) or .obj file.") },
 														{ "path", str_prop("File path; relative paths are inside the world folder (e.g. models/chair.glb).") },
 														{ "obj_text", str_prop("Wavefront OBJ source (v/vt/vn/f lines, optional `v x y z r g b` vertex colours).") },
 														{ "gltf_text", str_prop("glTF 2.0 JSON with buffers as data: URIs.") },
@@ -162,6 +164,11 @@ json WorldTools::definitions() {
 														{ "fit_size", num_prop("Scale so the largest side is this many metres. Default: keep the file's own size, but anything over 50 m or under 1 cm is fitted to 1 m.") },
 														{ "align", { { "type", "string" }, { "enum", json::array({ "bottom", "center", "origin" }) }, { "description", "Which point of the model sits at position: bottom centre (default, rests on a surface), centre, or the file's own origin." } } },
 														{ "collision", { { "type", "string" }, { "enum", json::array({ "convex", "trimesh", "none" }) }, { "description", "Colliders per mesh. Default convex." } } } }) } },
+			{ { "name", "search_models" },
+					{ "description", "Search a library of ready-made, textured 3D models of real things (furniture, plants, rocks, props, food, tools, decor; Poly Haven, CC0, real-world scale). Returns ids for import_model's library_id." },
+					{ "inputSchema", obj_schema({ { "query", str_prop("What you want, e.g. \"armchair\", \"potted plant\", \"wooden table\".") },
+														{ "limit", num_prop("Most results. Default 10.") } },
+										  json::array({ "query" })) } },
 			{ { "name", "get_events" },
 					{ "description", "What the user did recently: speech, what they looked at and pointed at (after a short dwell), button presses, grabs, and events that behaviors logged. Newest last." },
 					{ "inputSchema", obj_schema({ { "since_id", num_prop("Only events after this id (from an earlier call's last_id).") },
@@ -178,14 +185,17 @@ std::string WorldTools::instructions() {
 		   "the user said, looked at, pointed at and grabbed. You can build anything with create_node (any Godot node class, "
 		   "with meshes, materials, shaders, colliders, lights, particles and nested children), bring in any 3D model "
 		   "(glTF/GLB/OBJ from a URL, a file, or OBJ you write yourself) with import_model, and change anything with "
-		   "set_properties; get_class_info tells you what a class offers. The world is not made of blocks: use real models "
-		   "and shapes that fit what the user asks for. Create things under Objects so undo covers them. "
+		   "set_properties; get_class_info tells you what a class offers. The world is not made of blocks. For a real-world "
+		   "thing (furniture, plants, rocks, vehicles, food, tools, props) first search_models and import_model the best match: "
+		   "it looks far better than anything built from primitives, and library models are already real size, so leave out "
+		   "fit_size unless the user asks for a size. Build with create_node for abstract or simple shapes, for things no model "
+		   "fits, and for parts you will animate. Create things under Objects so undo covers them. "
 		   "After a visual change that matters, capture_view to check it looks right.";
 }
 
 bool WorldTools::handles(const std::string &n) {
 	static const char *names[] = { "get_scene_tree", "inspect", "query_region", "get_class_info", "create_node",
-		"set_properties", "delete_node", "reparent_node", "capture_view", "get_events", "import_model" };
+		"set_properties", "delete_node", "reparent_node", "capture_view", "get_events", "import_model", "search_models" };
 	for (const char *x : names) {
 		if (n == x) {
 			return true;
@@ -228,6 +238,7 @@ ToolResult WorldTools::call(const std::string &n, const json &a) {
 	if (n == "capture_view") return capture_view(a);
 	if (n == "get_events") return get_events(a);
 	if (n == "import_model") return import_model(a);
+	if (n == "search_models") return search_models(a);
 	return err("unknown tool: " + n);
 }
 
@@ -946,17 +957,12 @@ ToolResult WorldTools::import_model(const json &a) {
 		return m ? place_model(m, a, to_std(p)) : err(e);
 	}
 	if (a.contains("url") && a["url"].is_string()) {
-		auto dl = std::make_unique<Download>();
-		if (!dl->start(a["url"].get<std::string>(), e)) {
-			return err(e);
-		}
-		uint64_t token = next_token++;
-		imports.push_back({ token, std::move(dl), a });
-		ToolResult r;
-		r.defer_token = token;
-		return r;
+		return defer_download(a["url"].get<std::string>(), PendingImport::URL, a);
 	}
-	return err("give url, path, obj_text or gltf_text");
+	if (a.contains("library_id") && a["library_id"].is_string()) {
+		return import_library_model(a);
+	}
+	return err("give library_id, url, path, obj_text or gltf_text");
 }
 
 void WorldTools::finish_import(PendingImport &p) {
@@ -1192,11 +1198,10 @@ void WorldTools::process(double p_delta) {
 	}
 
 	for (size_t i = 0; i < imports.size();) {
-		if (imports[i].download->poll(p_delta)) {
+		if (imports[i].download->poll(p_delta) || step_job(imports[i])) {
 			i++;
 			continue;
 		}
-		finish_import(imports[i]);
 		imports.erase(imports.begin() + i);
 	}
 

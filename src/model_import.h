@@ -39,6 +39,7 @@ private:
 	bool requested = false;
 	int redirects = 0;
 	double elapsed = 0.0;
+	int64_t body_length = -1;
 	bool done_ok = false;
 	std::string err;
 	godot::PackedByteArray data;

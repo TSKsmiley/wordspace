@@ -76,6 +76,7 @@ The world is not made of blocks: Claude can build with any Godot node and bring 
 | `set_properties` | Change any property of any node, including sub-resources (`"material_override:albedo_color"`). |
 | `delete_node`, `reparent_node` | Remove or regroup nodes. The user's rig can't be deleted. |
 | `import_model` | Load glTF/GLB (with textures and animations) or OBJ (with MTL) from a URL, a file, or text Claude writes. Scaled, placed on the surface and given colliders. Downloads are kept in the world folder's `models/`. |
+| `search_models` | Search a library of ready-made, textured, real-size models of real things (Poly Haven, CC0). `import_model` with `library_id` downloads one with its textures into the world folder's `models/library/` and places it. Powered by [Poly Haven](https://polyhaven.com). |
 | `capture_view` | A screenshot from the user's eyes, a hand, or any camera position, returned to Claude as an image. |
 | `get_events` | Log of what the user said, looked at, pointed at (after a short dwell), pressed and grabbed, plus events behaviors log with `log_event(type, data)`. |
 

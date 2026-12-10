@@ -26,13 +26,42 @@ else
 	RUN=("$GODOT" --headless)
 	RENDER=0
 fi
+# A stand-in for the model library (Poly Haven's API shape), serving Khronos' BoxTextured
+# sample with its texture in a sub-folder, the way library models come.
+MOCK_PORT=8765
+MOCK=""
+if [ "${SKIP_NET:-0}" != 1 ] && command -v python3 >/dev/null; then
+	M="$OUT/library-mock"
+	rm -rf "$M" && mkdir -p "$M/files" "$M/dl/textures"
+	K=https://raw.githubusercontent.com/KhronosGroup/glTF-Sample-Assets/main/Models/BoxTextured/glTF
+	if curl -sf "$K/BoxTextured.gltf" | sed 's#"CesiumLogoFlat.png"#"textures/CesiumLogoFlat.png"#' >"$M/dl/test_crate_1k.gltf" &&
+		curl -sf -o "$M/dl/BoxTextured0.bin" "$K/BoxTextured0.bin" &&
+		curl -sf -o "$M/dl/textures/CesiumLogoFlat.png" "$K/CesiumLogoFlat.png"; then
+		U="http://127.0.0.1:$MOCK_PORT/dl"
+		cat >"$M/assets" <<JSON
+{"test_crate": {"name": "Wooden Crate", "categories": ["props", "containers"], "tags": ["box", "crate", "wood", "storage"], "download_count": 500},
+ "armchair_01": {"name": "Armchair 01", "categories": ["furniture", "seating"], "tags": ["chair", "sofa"], "download_count": 900}}
+JSON
+		cat >"$M/files/test_crate" <<JSON
+{"gltf": {"1k": {"gltf": {"url": "$U/test_crate_1k.gltf", "size": 1, "md5": "x",
+  "include": {"BoxTextured0.bin": {"url": "$U/BoxTextured0.bin", "size": 1, "md5": "x"},
+              "textures/CesiumLogoFlat.png": {"url": "$U/textures/CesiumLogoFlat.png", "size": 1, "md5": "x"},
+              "../escape.png": {"url": "$U/textures/CesiumLogoFlat.png", "size": 1, "md5": "x"}}}}}}
+JSON
+		(cd "$M" && setsid python3 -m http.server "$MOCK_PORT" --bind 127.0.0.1 --protocol HTTP/1.1 >"$OUT/mock.log" 2>&1) &
+		MOCK=$!
+		export WORDSPACE_LIBRARY_API="http://127.0.0.1:$MOCK_PORT"
+		rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/godot/app_userdata/Wordspace/worlds/default/models/library/test_crate"
+	fi
+fi
+
 if curl -s -o /dev/null "localhost:$PORT/mcp"; then
 	echo "Port $PORT is already in use; close the running Wordspace first." >&2
 	exit 1
 fi
 setsid "${RUN[@]}" --path game --xr-mode off -- --flat --claude=/bin/false --say="put a lamp there" >"$OUT/godot.log" 2>&1 &
 APP=$!
-trap 'kill -- -$APP 2>/dev/null' EXIT
+trap 'kill -- -$APP 2>/dev/null; [ -n "$MOCK" ] && kill -- -$MOCK 2>/dev/null' EXIT
 
 for _ in $(seq 60); do
 	curl -s -o /dev/null "localhost:$PORT/mcp" -d '{"jsonrpc":"2.0","id":0,"method":"ping"}' && break
@@ -89,6 +118,16 @@ if [ "${SKIP_NET:-0}" != 1 ]; then
 		'.isError == false and .value.meshes >= 1 and .value.saved_as == "models/Duck.glb"'
 	check "reuse the download by path" import_model '{"path":"models/Duck.glb","name":"duck2","position":[-0.6,0,-1.4],"fit_size":0.25}' \
 		'.isError == false and .value.id == "duck2"'
+fi
+if [ -n "$MOCK" ]; then
+	check "search the model library" search_models '{"query":"wooden crates"}' \
+		'.isError == false and .value.results[0].library_id == "test_crate"'
+	check "search ranks by tags too" search_models '{"query":"chair"}' '.value.results[0].library_id == "armchair_01"'
+	check "import a library model with its texture folder" import_model '{"library_id":"test_crate","name":"crate","position":[-0.9,0,-1.3]}' \
+		'.isError == false and .value.id == "crate" and .value.credit != null and .value.size[1] > 0.9'
+	check "library model is cached on disk" import_model '{"library_id":"test_crate","name":"crate2","position":[-2,0,-2],"fit_size":0.5}' \
+		'.isError == false and .value.size[1] < 0.51'
+	check "unknown library model fails cleanly" import_model '{"library_id":"no_such_thing"}' '.isError == true'
 fi
 check "refuses scripts through properties" set_properties '{"path":"lamp","properties":{"script":"res://x.gd"}}' '.isError == true'
 check "refuses network nodes" create_node '{"node":{"type":"HTTPRequest"}}' '.isError == true'
