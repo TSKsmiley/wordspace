@@ -223,7 +223,7 @@ bool WorldTools::handles(const std::string &n) {
 
 // Nodes added without a name get "@Class@123" names; give them readable, stable ones
 // so paths Claude sees (e.g. "Sun", "floor/Mesh") keep working.
-static void tidy_names(Node *n) {
+void tidy_names(Node *n) {
 	for (int i = 0; i < n->get_child_count(); i++) {
 		Node *c = n->get_child(i);
 		String name = c->get_name();

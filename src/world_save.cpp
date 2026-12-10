@@ -197,6 +197,8 @@ void on_quit_signal(int) {
 
 } // namespace
 
+void tidy_names(Node *n); // world_tools.cpp
+
 // ---------------------------------------------------------------- setup
 
 void WorldTools::setup(const Setup &p_setup) {
@@ -222,6 +224,7 @@ void WorldTools::setup(const Setup &p_setup) {
 		DirAccess::make_dir_recursive_absolute(s.saves_dir);
 		restore_pending = s.restore_last && FileAccess::file_exists(s.saves_dir.path_join(AUTOSAVE).path_join("meta.json"));
 	}
+	tidy_names(s.root); // names change once on the first tool call otherwise
 	saved_signature = world_signature(); // the starting world counts as saved
 }
 
