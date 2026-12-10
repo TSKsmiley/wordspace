@@ -6,7 +6,9 @@
 # and checks for the Claude login token.
 set -euo pipefail
 
-if ! command -v claude >/dev/null && [ ! -x "$HOME/.local/bin/claude" ]; then
+if command -v claude >/dev/null || [ -x "$HOME/.local/bin/claude" ]; then
+  echo "Claude Code already installed: $("$HOME/.local/bin/claude" --version 2>/dev/null || claude --version)"
+else
   echo "Installing Claude Code"
   curl -fsSL https://claude.ai/install.sh | bash
 fi
@@ -29,6 +31,7 @@ and put the token it prints on the headset:
 (This uses your Claude subscription, not an API key.)
 MSG
 else
-  echo "Claude login token found."
+  chmod 600 "$ENV_FILE"
+  grep -q '^CLAUDE_CODE_OAUTH_TOKEN=' "$ENV_FILE" && echo "Claude login token found, reusing it." || echo "Warning: $ENV_FILE has no CLAUDE_CODE_OAUTH_TOKEN line."
 fi
 echo "Setup done."

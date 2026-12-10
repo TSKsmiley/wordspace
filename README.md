@@ -157,7 +157,7 @@ tools/deploy_frame.sh                        # copies the game, base.en and the 
 ssh frame '~/wordspace/wordspace.arm64'      # or add ~/wordspace/wordspace.arm64 to Steam as a non-Steam game
 ```
 
-Claude logs in with your subscription: run `claude setup-token` on the PC and put `CLAUDE_CODE_OAUTH_TOKEN=<token>` in `~/.config/wordspace/claude.env` on the headset (the app loads that file into Claude Code's environment). `build_frame.sh` downloads the export templates that match your Godot version once. Not run on the headset yet.
+Claude logs in with your subscription through `~/.config/wordspace/claude.env` on the headset (`CLAUDE_CODE_OAUTH_TOKEN=<token>`, mode 600), which the app loads into Claude Code's environment. `frame_setup.sh` reuses an existing Claude Code install and token file; only if there is none, run `claude setup-token` on the PC and save the token there. `build_frame.sh` downloads the export templates that match your Godot version once. Not run on the headset yet.
 
 ## Layout
 
