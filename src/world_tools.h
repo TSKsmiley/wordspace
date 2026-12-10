@@ -54,6 +54,8 @@ public:
 	void start_new_world(const std::string &p_name); // empty world with the default sky/sun/floor
 	// While off (e.g. the lobby is showing), nothing is autosaved or saved on exit.
 	void set_saving_enabled(bool p_enabled) { saving_enabled = p_enabled; }
+	// Writes the autosave now if the world changed (going back to the lobby).
+	bool save_autosave_now(std::string &r_error);
 
 	static nlohmann::json definitions();
 	static std::string instructions();

@@ -609,6 +609,19 @@ void WorldTools::autosave_tick(double p_delta) {
 	}
 }
 
+bool WorldTools::save_autosave_now(std::string &r_error) {
+	if (s.saves_dir.is_empty() || restore_pending || !saving_enabled || world_signature() == saved_signature) {
+		return true; // nothing to save
+	}
+	json info;
+	if (!write_save(AUTOSAVE, "last session", info, r_error)) {
+		return false;
+	}
+	saved_signature = world_signature();
+	autosave_timer = 0.0;
+	return true;
+}
+
 void WorldTools::on_exit() {
 	if (s.saves_dir.is_empty() || restore_pending || exited || !saving_enabled) {
 		return; // never overwrite the last session with a world that wasn't restored yet

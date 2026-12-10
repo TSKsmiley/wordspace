@@ -6,11 +6,13 @@
 
 #include "behavior_host.h"
 #include "claude_session.h"
+#include "lobby.h"
 #include "mcp_server.h"
 #include "room_tools.h"
 #include "speech.h"
 #include "tts.h"
 #include "graphics.h"
+#include "tutorial.h"
 #include "world_tools.h"
 
 #include <deque>
@@ -206,6 +208,10 @@ private:
 	wordspace::WorldTools world_tools;
 	wordspace::RoomTools room; // passthrough, ruler, room modelling (room_tools.h)
 	wordspace::ClaudeSession claude;
+	wordspace::Lobby lobby; // start screen: continue, new, tutorial, exit (lobby.h)
+	wordspace::Tutorial tutorial; // guided first steps (tutorial.h)
+	bool test_tools = false;
+	void setup_lobby(const PackedStringArray &p_args);
 };
 
 } // namespace godot

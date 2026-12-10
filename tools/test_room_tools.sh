@@ -31,7 +31,7 @@ if curl -s -o /dev/null "localhost:$PORT/mcp"; then
 fi
 # Start from no saved measurements.
 rm -f "${XDG_DATA_HOME:-$HOME/.local/share}/godot/app_userdata/Wordspace/worlds/default/measurements.json"
-setsid "${RUN[@]}" --path game --xr-mode off -- --flat --claude=/bin/false >"$OUT/godot.log" 2>&1 &
+setsid "${RUN[@]}" --path game --xr-mode off -- --flat --no-lobby --claude=/bin/false >"$OUT/godot.log" 2>&1 &
 APP=$!
 trap 'kill -- -$APP 2>/dev/null' EXIT
 for _ in $(seq 60); do

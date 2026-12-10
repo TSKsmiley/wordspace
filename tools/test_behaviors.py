@@ -105,7 +105,7 @@ subprocess.run([opt.godot, "--headless", "--path", os.path.join(ROOT, "game"), "
 log_path = os.path.join(tmp, "godot.log")
 log = open(log_path, "w")
 app = subprocess.Popen([opt.godot, "--headless", "--xr-mode", "off", "--path", os.path.join(ROOT, "game"), "--",
-                        "--flat", "--claude=/bin/true", f"--port={opt.port}", "--test-tools"],
+                        "--flat", "--no-lobby", "--claude=/bin/true", f"--port={opt.port}", "--test-tools"],
                        env=env, stdout=log, stderr=subprocess.STDOUT)
 try:
     def up():

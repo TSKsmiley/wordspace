@@ -24,6 +24,8 @@
 #include <godot_cpp/classes/plane_mesh.hpp>
 #include <godot_cpp/classes/procedural_sky_material.hpp>
 #include <godot_cpp/classes/project_settings.hpp>
+#include <godot_cpp/classes/scene_tree.hpp>
+#include <godot_cpp/classes/time.hpp>
 #include <godot_cpp/classes/sky.hpp>
 #include <godot_cpp/classes/standard_material3d.hpp>
 #include <godot_cpp/classes/static_body3d.hpp>
@@ -66,6 +68,20 @@ const char *SYSTEM_PROMPT =
 		"so be quick: think briefly, and build anything made of several parts with ONE create_node call that has nested "
 		"children (a sofa is one call, not dozens of spawn_cube calls). If a request will take a while, first say in a few "
 		"words what you are about to do.";
+
+// The lobby comes first, unless a flag starts straight in a world (--no-lobby, or the
+// test flags --say=, --hear=, --seed-cube=, --tutorial).
+bool lobby_skipped(const PackedStringArray &p_args) {
+	if (p_args.has("--no-lobby") || p_args.has("--tutorial")) {
+		return true;
+	}
+	for (const String &a : p_args) {
+		if (a.begins_with("--say=") || a.begins_with("--hear=") || a.begins_with("--seed-cube=")) {
+			return true;
+		}
+	}
+	return false;
+}
 
 std::string to_std(const String &s) {
 	CharString cs = s.utf8();
@@ -186,7 +202,8 @@ void Wordspace::_ready() {
 		// or test never becomes the "last session" the app restores next time.
 		ws.saves_dir = ProjectSettings::get_singleton()->globalize_path(world_res == "user://worlds/default" ? String("user://saves") : world_res.path_join("saves"));
 		ws.run_tool = [this](const std::string &n, const json &a) { return behaviors.run_tool(n, a, [&]() { return handle_tool(n, a); }); };
-		ws.restore_last = !user_args.has("--fresh"); // --fresh: start empty instead of restoring the last session
+		// --fresh: start empty instead of restoring the last session. With the lobby, Continue restores it.
+		ws.restore_last = !user_args.has("--fresh") && lobby_skipped(user_args);
 		world_tools.setup(ws);
 	}
 	start_mcp();
@@ -207,8 +224,79 @@ void Wordspace::_ready() {
 		room.set_passthrough(true, info);
 		UtilityFunctions::print("[room] passthrough at start: " + to_godot(info.dump()));
 	}
+	setup_lobby(user_args);
 	set_process(true);
 	set_process_unhandled_input(true);
+}
+
+void Wordspace::setup_lobby(const PackedStringArray &p_args) {
+	test_tools = p_args.has("--test-tools");
+	wordspace::Lobby::Setup ls;
+	ls.root = this;
+	ls.objects = objects_root;
+	ls.head = camera;
+	ls.xr = xr_active;
+	ls.status = [this](const String &t) { set_status(t); };
+	ls.say = [this](const String &t) {
+		if (voice) {
+			voice->say(to_std(t));
+		}
+	};
+	ls.start_tutorial = [this](const String &) { tutorial.start(); };
+	ls.stop_tutorial = [this]() { tutorial.stop(); };
+	ls.quit = [this]() { get_tree()->quit(); };
+	// World save/load (world_save.cpp).
+	ls.slots.has_last = [this]() { return world_tools.has_autosave(); };
+	ls.slots.last_label = [this]() {
+		json info = world_tools.autosave_info();
+		if (!info.is_object()) {
+			return String("Your last world.");
+		}
+		String name = to_godot(info.value("world_name", std::string()));
+		String label = name.is_empty() ? String("Your last world") : name;
+		Time *tm = Time::get_singleton();
+		String saved = to_godot(info.value("saved_at", std::string()));
+		if (!saved.is_empty()) {
+			// saved_at is local time; compare with local now so time zones cancel out.
+			int64_t ago = tm->get_unix_time_from_datetime_string(tm->get_datetime_string_from_system(false, true)) - tm->get_unix_time_from_datetime_string(saved);
+			String when = ago < 90 ? String("just now") : ago < 5400 ? vformat("%d min ago", (int)(ago / 60)) : ago < 129600 ? vformat("%d h ago", (int)(ago / 3600)) : vformat("%d days ago", (int)(ago / 86400));
+			label += ", saved " + when;
+		}
+		int n = info.value("objects", 0);
+		return label + vformat(".\n%d object%s.", n, n == 1 ? "" : "s");
+	};
+	ls.slots.load_last = [this](std::string &err) { return world_tools.load_autosave(err); };
+	ls.slots.start_new = [this](const String &name, std::string &) {
+		world_tools.start_new_world(to_std(name));
+		return true;
+	};
+	ls.slots.save_current = [this](std::string &err) { return world_tools.save_autosave_now(err); };
+	ls.slots.set_saving = [this](bool on) { world_tools.set_saving_enabled(on); };
+	lobby.setup(ls);
+
+	wordspace::Tutorial::Setup ts;
+	ts.root = this;
+	ts.head = camera;
+	ts.objects = objects_root;
+	ts.status_panel = status_label;
+	ts.reply_panel = reply_label;
+	ts.xr = xr_active;
+	ts.say = [this](const String &t) {
+		if (voice) {
+			voice->say(to_std(t));
+		}
+	};
+	ts.to_lobby = [this]() {
+		std::string err;
+		lobby.choose(wordspace::LobbyChoice::Lobby, "", err);
+	};
+	tutorial.setup(ts);
+
+	if (p_args.has("--tutorial")) {
+		tutorial.start();
+	} else if (!lobby_skipped(p_args)) {
+		lobby.show();
+	}
 }
 
 void Wordspace::_exit_tree() {
@@ -520,11 +608,17 @@ void Wordspace::_process(double p_delta) {
 		}
 	}
 	mcp.drain([this](const std::string &name, const json &args) {
-		return behaviors.run_tool(name, args, [&]() { return handle_tool(name, args); });
+		ToolResult r = behaviors.run_tool(name, args, [&]() { return handle_tool(name, args); });
+		if (!r.is_error) {
+			tutorial.on_tool(name); // the tutorial ticks steps off by the tools Claude used
+		}
+		return r;
 	});
 	behaviors.process(p_delta);
 	world_tools.process(p_delta);
 	room.process(p_delta);
+	lobby.process(p_delta);
+	tutorial.process(p_delta);
 	record_pose();
 	update_voice(p_delta);
 	poll_claude();
@@ -577,6 +671,7 @@ void Wordspace::poll_claude() {
 			demo_log("turn done");
 			clear_ghosts_at = uptime + 1.5;
 			behaviors.end_turn();
+			tutorial.on_turn_done(ev.get("is_error", false));
 			turns_pending = std::max(0, turns_pending - 1);
 			if (ev.get("is_error", false)) {
 				set_status("Something went wrong: " + String(ev.get("result", "")).substr(0, 120));
@@ -693,6 +788,11 @@ void Wordspace::log_event(const String &p_type, const Dictionary &p_data) {
 }
 
 void Wordspace::send_with_context(const String &p_text, const json &p_pointing, const json &p_hands) {
+	// "continue", "new world", ... in the lobby, and "lobby" / "main menu" in a world, are handled here, not by Claude.
+	if (lobby.handle_speech(p_text)) {
+		return;
+	}
+	tutorial.on_request(p_text, p_pointing, p_hands);
 	Transform3D head = camera->get_global_transform();
 	json context = {
 		{ "pointing", p_pointing },
@@ -707,6 +807,9 @@ void Wordspace::send_with_context(const String &p_text, const json &p_pointing, 
 	}
 	if (room.passthrough_on()) {
 		context["passthrough"] = true;
+	}
+	if (tutorial.active()) {
+		context["tutorial"] = tutorial.context();
 	}
 	json behavior_events = behaviors.take_unseen_events();
 	if (!behavior_events.empty()) {
@@ -1147,6 +1250,12 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 	}
 	if (wordspace::WorldTools::handles(p_name)) {
 		return world_tools.call(p_name, p_args);
+	}
+	if (test_tools && p_name == "test_lobby") {
+		return lobby.test_tool(p_args);
+	}
+	if (test_tools && p_name == "test_tutorial") {
+		return tutorial.test_tool(p_args);
 	}
 	return { "unknown tool: " + p_name, true };
 }

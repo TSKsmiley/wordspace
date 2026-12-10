@@ -18,6 +18,14 @@ Target hardware is the Valve Steam Frame (standalone, SteamOS on arm64). During 
 - A request goes to Claude with a `<context>` block holding the pointing ray and what it hit, so "there" means where you pointed.
 - Code that Claude writes live at runtime will be GDScript (not yet in milestone 0).
 
+## Lobby and tutorial
+
+Wordspace opens in a **lobby**: a night-sky platform with four cards, **Continue** (the last autosaved world), **New world**, **Tutorial** and **Exit**. Point at a card and pull the trigger (click on flatscreen), poke the push button on the pedestal in front of it, or hold push to talk and say "continue", "new world" ("new world called castle" names it), "tutorial" or "exit". In a world, saying just "lobby", "main menu" or "go back to the lobby" saves and returns here; anything longer ("build a lobby with a desk") still goes to Claude. Autosave is off while the lobby shows, so it never overwrites your last world.
+
+The **tutorial** builds a living room with you, one skill per step, from a panel that floats beside you and reads each step aloud: push to talk (a rug), "there" (a sofa), "move this ... there", sizes with your hands (a coffee table), the wrist panels, a floor lamp with a switch that really lights it, flipping it, a TV with a power button, turning it on, "save that as my TV", and undo. Steps tick off by themselves from what you said, where you pointed, which tools Claude used and whether a switch, button, TV or light changed; Skip and Lobby buttons are on the panel. The tutorial room is never autosaved, so Continue still brings back your own world.
+
+Flags: `--no-lobby` starts straight in the last world (the old behaviour; the test flags `--say=`, `--hear=` and `--seed-cube=` do too), `--tutorial` starts the tutorial directly. Code: `src/lobby.*`, `src/tutorial.*`. Tests: `tools/test_lobby.py --godot /path/to/godot` (66 checks, with screenshots under /tmp/wordspace-lobby when xvfb-run is there).
+
 ## MVP: point and say "there" (current)
 
 - **Push to talk:** hold B or Y on either controller, or hold Space in flatscreen. Speech is transcribed on the device with [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
