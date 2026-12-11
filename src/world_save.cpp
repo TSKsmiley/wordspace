@@ -247,6 +247,7 @@ void WorldTools::setup(const Setup &p_setup) {
 			blank_scenery.push_back(deep_copy(c));
 		}
 	}
+	blend_floor_into_sky();
 	std::signal(SIGTERM, on_quit_signal);
 	std::signal(SIGINT, on_quit_signal);
 	if (!s.saves_dir.is_empty()) {
@@ -405,6 +406,7 @@ bool WorldTools::read_save(const std::string &p_slug, json &r_info, std::string 
 		}
 		merge_scenery(loaded);
 		memdelete(loaded);
+		blend_floor_into_sky(); // saves from before the floor fade get it too
 	}
 	// Scripts back into the working folder, then behaviors re-attached through the checked path.
 	String saved_scripts = dir.path_join("behaviors");
@@ -579,6 +581,7 @@ void WorldTools::start_new_world(const std::string &p_name) {
 	}
 	merge_scenery(fresh);
 	memdelete(fresh);
+	blend_floor_into_sky();
 	notes.clear();
 	notes_unseen = false;
 	current_world = p_name;

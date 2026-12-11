@@ -52,6 +52,7 @@ JSON
 		python3 -c 'import sys; w,h=4,2; sys.stdout.buffer.write(b"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y %d +X %d\n" % (h, w) + bytes([200,160,120,128]) * (w*h))' >"$M/dl/test_sunset_2k.hdr"
 		cp "$M/dl/textures/CesiumLogoFlat.png" "$M/dl/textures/grass_diff_1k.png"
 		cp "$M/dl/textures/CesiumLogoFlat.png" "$M/dl/textures/grass_nor_gl_1k.png"
+		cp "$M/dl/textures/CesiumLogoFlat.png" "$M/dl/textures/grass_arm_1k.png"
 		echo '{"test_sunset": {"name": "Sunset Beach", "categories": ["outdoor", "sunrise-sunset"], "tags": ["sunset", "beach", "sea"]}}' >"$M/assets_hdris"
 		echo '{"test_grass": {"name": "Grass Meadow", "categories": ["terrain", "natural"], "tags": ["grass", "lawn", "green"]}}' >"$M/assets_textures"
 		cat >"$M/files/test_sunset" <<JSON
@@ -61,6 +62,7 @@ JSON
 {"gltf": {"1k": {"gltf": {"url": "$U/grass.gltf", "include": {
   "textures/grass_diff_1k.png": {"url": "$U/textures/grass_diff_1k.png"},
   "textures/grass_nor_gl_1k.png": {"url": "$U/textures/grass_nor_gl_1k.png"},
+  "textures/grass_arm_1k.png": {"url": "$U/textures/grass_arm_1k.png"},
   "grass.bin": {"url": "$U/missing.bin"}}}}}}
 JSON
 		cat >"$OUT/mock_server.py" <<'PY'
@@ -202,6 +204,9 @@ check "delete" delete_node '{"path":"wedge"}' '.isError == false'
 # --- ground and lighting ---------------------------------------------------
 check "evening: warm low sun" set_environment '{"time_of_day":17.5}' \
 	'.isError == false and .value.sun.elevation < 15 and (.value.sun.color | test("^#ff"))'
+check "sunset keeps the ground lit" set_environment '{"time_of_day":18}' '.isError == false and .value.ambient.energy >= 0.6'
+check "sunset sun still bright enough" inspect '{"path":"Sun","properties":["light_energy"]}' '.value.properties.light_energy >= 0.35'
+check "floor runs on to the horizon" inspect '{"path":"floor/Horizon"}' '.isError == false and .value.world_bounds.size[0] >= 1000'
 check "night: dark sky" set_environment '{"time_of_day":23}' '.isError == false and .value.ambient.energy < 0.3'
 check "noon with fog, sun and floor tweaks" set_environment '{"time_of_day":12,"fog":{"density":0.02,"color":"#c0d0e0"},"sun":{"azimuth":90,"elevation":40,"color":"#fff0d0"},"floor":{"color":"#406030","size":60}}' \
 	'.isError == false and .value.fog.enabled == true and .value.sun.azimuth == 90 and .value.sun.elevation == 40 and .value.floor.size == 60 and .value.floor.color == "#406030"'
@@ -213,6 +218,7 @@ if [ -n "$MOCK" ]; then
 	check "search ground textures" search_models '{"query":"grass","kind":"ground"}' '.value.results[0].library_id == "test_grass"'
 	check "grass floor from the library" set_environment '{"floor":{"library_id":"test_grass","tile_metres":3}}' \
 		'.isError == false and .value.floor.library_id == "test_grass"'
+	check "ground texture uses the ARM map for roughness and occlusion" inspect '{"path":"floor/MeshInstance3D"}' 'tostring | test("roughness_texture_channel[^,]*1")'
 	check "back to a gradient sky" set_environment '{"sky":{"top_color":"#2050a0","horizon_color":"#a0c0e0"}}' '.value.sky.type == "ProceduralSkyMaterial"'
 fi
 

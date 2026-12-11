@@ -178,7 +178,7 @@ json WorldTools::definitions() {
 											 { "sky", { { "type", "object" }, { "description", "top_color, horizon_color, ground_color (gradient sky); or color (plain background); or library_id (a photographic sky from search_models kind sky, optional resolution \"2k\"/\"4k\"); rotation_degrees turns it; energy brightens it." } } },
 											 { "ambient", { { "type", "object" }, { "description", "color, energy: fill light in the shadows." } } },
 											 { "fog", { { "type", "object" }, { "description", "enabled, density (0.001 light haze .. 0.1 thick), color." } } },
-											 { "floor", { { "type", "object" }, { "description", "color, roughness, size (metres, square), visible (bool), tile_metres (texture repeat, default 2), library_id (a ground texture from search_models kind ground), or material (a resource spec like create_node's)." } } } }) } },
+											 { "floor", { { "type", "object" }, { "description", "color, roughness, size (metres, square), visible (bool), edge_fade (bool, default true: the floor fades into the sky at its edge), tile_metres (texture repeat, default 2), library_id (a ground texture from search_models kind ground), or material (a resource spec like create_node's)." } } } }) } },
 			{ { "name", "save_world" },
 					{ "description", "Save the whole world (objects, models, materials, sky/sun/floor, behaviors with their scripts and params) under a name, e.g. when the user says \"save this as living room\". Without a name it saves over the current world's name. The world is also saved automatically on exit and restored on the next launch." },
 					{ "inputSchema", obj_schema({ { "name", str_prop("e.g. \"living room\".") } }) } },

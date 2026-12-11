@@ -18,6 +18,7 @@
 #include <godot_cpp/classes/plane_mesh.hpp>
 #include <godot_cpp/classes/procedural_sky_material.hpp>
 #include <godot_cpp/classes/sky.hpp>
+#include <godot_cpp/classes/surface_tool.hpp>
 #include <godot_cpp/classes/standard_material3d.hpp>
 #include <godot_cpp/classes/world_environment.hpp>
 
@@ -194,11 +195,13 @@ ToolResult WorldTools::set_environment(const json &a) {
 		double azimuth = 90.0 + (hour - 6.0) / 12.0 * 180.0;
 		double day = std::clamp((elevation + 2.0) / 14.0, 0.0, 1.0); // 0 night .. 1 full day
 		double golden = 1.0 - std::clamp(elevation / 20.0, 0.0, 1.0); // warm near the horizon
+		bool dusk_or_day = elevation > -4.0;
 		if (sun) {
-			if (elevation > -4.0) {
+			if (dusk_or_day) {
 				set_sun_angle(std::max(elevation, 2.0), azimuth);
-				sun->set_color(mix(Color(1.0, 0.97, 0.92), Color(1.0, 0.55, 0.3), golden));
-				sun->set_param(Light3D::PARAM_ENERGY, 0.05 + 0.95 * day);
+				sun->set_color(mix(Color(1.0, 0.97, 0.92), Color(1.0, 0.6, 0.36), golden));
+				// A low sun still lights things well (the ground went black at sunset with 0.05 + 0.95 day).
+				sun->set_param(Light3D::PARAM_ENERGY, 0.35 + 0.65 * day);
 			} else {
 				// Moonlight from the other side of the sky.
 				set_sun_angle(std::max(-elevation, 20.0), std::fmod(azimuth + 180.0, 360.0));
@@ -211,19 +214,23 @@ ToolResult WorldTools::set_environment(const json &a) {
 			Color top_gold(0.35, 0.42, 0.68), hor_gold(0.95, 0.6, 0.38);
 			Color top_night(0.01, 0.015, 0.045), hor_night(0.04, 0.05, 0.1);
 			Color top = mix(top_day, top_gold, golden), hor = mix(hor_day, hor_gold, golden);
-			top = mix(top_night, top, day);
-			hor = mix(hor_night, hor, day);
+			// The horizon keeps its glow through sunset and dusk; the top darkens sooner.
+			top = mix(top_night, top, std::clamp((elevation + 3.0) / 12.0, 0.0, 1.0));
+			hor = mix(hor_night, hor, std::clamp((elevation + 7.0) / 9.0, 0.0, 1.0));
 			psky->set_sky_top_color(top);
 			psky->set_sky_horizon_color(hor);
 			psky->set_ground_horizon_color(hor);
 			psky->set_ground_bottom_color(mix(Color(0.02, 0.02, 0.025), Color(0.18, 0.17, 0.16), day));
 		} else if (env.is_valid() && env->get_sky().is_valid()) {
 			if (PanoramaSkyMaterial *pan = Object::cast_to<PanoramaSkyMaterial>(env->get_sky()->get_material().ptr())) {
-				pan->set_energy_multiplier(0.05 + 0.95 * day);
+				pan->set_energy_multiplier(dusk_or_day ? 0.3 + 0.7 * day : 0.1);
 			}
 		}
 		if (env.is_valid()) {
-			env->set_ambient_light_energy(0.15 + 0.85 * day);
+			// Fill light keeps shadows readable at sunset: warm sky bounce near the horizon, dim blue at night.
+			env->set_ambient_light_energy(dusk_or_day ? 0.6 + 0.4 * day : 0.25);
+			env->set_ambient_light_color(dusk_or_day ? mix(Color(0.85, 0.88, 0.95), Color(1.0, 0.72, 0.52), golden) : Color(0.35, 0.42, 0.65));
+			env->set_ambient_light_sky_contribution(dusk_or_day ? 0.6 : 0.4);
 		}
 	}
 
@@ -324,11 +331,17 @@ ToolResult WorldTools::set_environment(const json &a) {
 			if (!cs) cs = Object::cast_to<CollisionShape3D>(floor->get_child(i));
 		}
 		if (o.contains("visible") && o["visible"].is_boolean()) floor->set_visible(o["visible"].get<bool>());
+		if (o.contains("edge_fade") && o["edge_fade"].is_boolean()) floor->set_meta("edge_fade", o["edge_fade"].get<bool>());
 		double size;
 		if (get_num(o, "size", size) && mi) {
 			size = std::clamp(size, 1.0, 2000.0);
 			Ref<PlaneMesh> pm = mi->get_mesh();
 			if (pm.is_valid()) pm->set_size(Vector2(size, size));
+			Ref<StandardMaterial3D> fm = mi->get_material_override();
+			if (fm.is_valid() && fm->get_texture(BaseMaterial3D::TEXTURE_ALBEDO).is_valid()) {
+				double tile = fm->has_meta("tile_metres") ? (double)fm->get_meta("tile_metres") : 2.0;
+				fm->set_uv1_scale(Vector3(size / tile, size / tile, 1)); // keep the texture's real size
+			}
 			if (cs) {
 				Ref<BoxShape3D> bs = cs->get_shape();
 				if (bs.is_valid()) bs->set_size(Vector3(size, 0.1, size));
@@ -353,6 +366,7 @@ ToolResult WorldTools::set_environment(const json &a) {
 				Ref<PlaneMesh> pm = mi->get_mesh();
 				double s = pm.is_valid() ? pm->get_size().x : 20.0;
 				m->set_uv1_scale(Vector3(s / std::max(tile, 0.05), s / std::max(tile, 0.05), 1));
+				m->set_meta("tile_metres", std::max(tile, 0.05));
 			}
 		}
 		if (o.contains("library_id")) {
@@ -364,6 +378,7 @@ ToolResult WorldTools::set_environment(const json &a) {
 		}
 	}
 
+	blend_floor_into_sky();
 	if (!library_purpose.empty()) {
 		return fetch_library(library_args, library_purpose);
 	}
@@ -398,10 +413,102 @@ ToolResult WorldTools::apply_sky_hdri(const String &p_file, const json &a) {
 	env->set_background(Environment::BG_SKY);
 	env->set_ambient_source(Environment::AMBIENT_SOURCE_SKY);
 	env->set_reflection_source(Environment::REFLECTION_SOURCE_SKY);
+	blend_floor_into_sky();
 	log("environment_changed", { { "sky", a.value("library_id", std::string()) } });
 	json out = describe_environment();
 	out["hint"] = "A photographic sky lights the scene too. Turn it with sky.rotation_degrees, and point the sun (sun.azimuth/elevation) where the sky's sun is.";
 	return { out, false };
+}
+
+void WorldTools::blend_floor_into_sky() {
+	// The floor is a square, and its straight edge against the sky looked like a shelf. A wide ring
+	// ("Horizon") with the floor's own material carries the ground on almost to the horizon and fades
+	// out there, so the floor meets the sky (or a photo sky's own ground) far away without a seam.
+	// The UVs continue the floor's, so textures run on without a join.
+	Node3D *floor = Object::cast_to<Node3D>(scenery_node(nullptr, "floor"));
+	MeshInstance3D *mi = nullptr;
+	MeshInstance3D *ring = nullptr;
+	for (int i = 0; floor && i < floor->get_child_count(); i++) {
+		MeshInstance3D *c = Object::cast_to<MeshInstance3D>(floor->get_child(i));
+		if (c && String(c->get_name()) == "Horizon") {
+			ring = c;
+		} else if (c && !mi) {
+			mi = c;
+		}
+	}
+	if (!mi) {
+		return;
+	}
+	Ref<Material> mat = mi->get_material_override();
+	Ref<StandardMaterial3D> m = mat;
+	Ref<PlaneMesh> pm = mi->get_mesh();
+	bool fade = !floor->has_meta("edge_fade") || (bool)floor->get_meta("edge_fade");
+	if (!fade || pm.is_null()) {
+		if (ring) {
+			floor->remove_child(ring);
+			ring->queue_free();
+		}
+		if (m.is_valid()) {
+			m->set_distance_fade(BaseMaterial3D::DISTANCE_FADE_DISABLED);
+		}
+		return;
+	}
+	double size = pm->get_size().x;
+	double half = size * 0.5;
+	double outer = std::max(600.0, size * 4.0); // half-width of the ring
+	if (!ring) {
+		ring = memnew(MeshInstance3D);
+		ring->set_name("Horizon");
+		ring->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+		floor->add_child(ring);
+	}
+	ring->set_position(mi->get_position());
+	if (!ring->has_meta("built_for") || (double)ring->get_meta("built_for") != size) {
+		// Four trapezoids around the floor square, facing up. UV (0,0)..(1,1) spans the floor itself.
+		Ref<SurfaceTool> st;
+		st.instantiate();
+		st->begin(Mesh::PRIMITIVE_TRIANGLES);
+		auto vert = [&](double x, double z) {
+			st->set_normal(Vector3(0, 1, 0));
+			st->set_uv(Vector2((x + half) / size, (z + half) / size));
+			st->add_vertex(Vector3(x, 0, z));
+		};
+		const double in[4][2] = { { -half, -half }, { half, -half }, { half, half }, { -half, half } };
+		const double out[4][2] = { { -outer, -outer }, { outer, -outer }, { outer, outer }, { -outer, outer } };
+		for (int k = 0; k < 4; k++) {
+			int n = (k + 1) % 4;
+			// Clockwise seen from above (Godot's front face).
+			vert(out[k][0], out[k][1]);
+			vert(out[n][0], out[n][1]);
+			vert(in[n][0], in[n][1]);
+			vert(out[k][0], out[k][1]);
+			vert(in[n][0], in[n][1]);
+			vert(in[k][0], in[k][1]);
+		}
+		ring->set_mesh(st->commit());
+		ring->set_meta("built_for", size);
+	}
+	if (m.is_valid()) {
+		// Its own copy of the floor material (sharing textures), faded out with distance: fully there
+		// near the user, gone well before the ring's edge (min > max fades out). The floor itself
+		// stays opaque.
+		m->set_distance_fade(BaseMaterial3D::DISTANCE_FADE_DISABLED);
+		Ref<StandardMaterial3D> rm = m->duplicate(false);
+		rm->set_distance_fade(BaseMaterial3D::DISTANCE_FADE_PIXEL_ALPHA);
+		rm->set_distance_fade_min_distance(outer * 0.8);
+		rm->set_distance_fade_max_distance(outer * 0.25);
+		ring->set_material_override(rm);
+	} else {
+		ring->set_material_override(mat);
+	}
+	// What shows through where the ground fades out: the horizon haze of a gradient sky.
+	WorldEnvironment *we = Object::cast_to<WorldEnvironment>(scenery_node("WorldEnvironment", nullptr));
+	Ref<Environment> env = we ? we->get_environment() : Ref<Environment>();
+	if (env.is_valid() && env->get_sky().is_valid()) {
+		if (ProceduralSkyMaterial *psky = Object::cast_to<ProceduralSkyMaterial>(env->get_sky()->get_material().ptr())) {
+			psky->set_ground_horizon_color(psky->get_sky_horizon_color());
+		}
+	}
 }
 
 ToolResult WorldTools::apply_ground_textures(const String &p_dir, const json &a) {
@@ -414,7 +521,7 @@ ToolResult WorldTools::apply_ground_textures(const String &p_dir, const json &a)
 		return fail("there is no floor in this world");
 	}
 	// Texture maps by Poly Haven's file naming: *_diff_*, *_nor_gl_*, *_rough_*, *_ao_*.
-	String diff, nor, rough, ao;
+	String diff, nor, rough, ao, arm;
 	std::vector<String> stack = { p_dir };
 	while (!stack.empty()) {
 		String d = stack.back();
@@ -429,6 +536,7 @@ ToolResult WorldTools::apply_ground_textures(const String &p_dir, const json &a)
 			else if (lf.contains("_nor_gl")) nor = full;
 			else if (lf.contains("_rough")) rough = full;
 			else if (lf.contains("_ao")) ao = full;
+			else if (lf.contains("_arm")) arm = full; // glTF packing: R = occlusion, G = roughness, B = metal
 		}
 	}
 	if (diff.is_empty()) {
@@ -457,13 +565,33 @@ ToolResult WorldTools::apply_ground_textures(const String &p_dir, const json &a)
 		m->set_feature(BaseMaterial3D::FEATURE_AMBIENT_OCCLUSION, true);
 		m->set_texture(BaseMaterial3D::TEXTURE_AMBIENT_OCCLUSION, tex(ao));
 	}
+	if (!arm.is_empty()) {
+		Ref<ImageTexture> t = tex(arm);
+		if (rough.is_empty()) {
+			m->set_roughness(1.0);
+			m->set_texture(BaseMaterial3D::TEXTURE_ROUGHNESS, t);
+			m->set_roughness_texture_channel(BaseMaterial3D::TEXTURE_CHANNEL_GREEN);
+		}
+		if (ao.is_empty()) {
+			m->set_feature(BaseMaterial3D::FEATURE_AMBIENT_OCCLUSION, true);
+			m->set_texture(BaseMaterial3D::TEXTURE_AMBIENT_OCCLUSION, t);
+			m->set_ao_texture_channel(BaseMaterial3D::TEXTURE_CHANNEL_RED);
+		}
+	}
+	// Crevices darken under direct light too, which keeps a ground texture from looking flat and washed out.
+	m->set_ao_light_affect(0.6);
+	if (!nor.is_empty()) {
+		m->set_normal_scale(1.5);
+	}
 	Ref<PlaneMesh> pm = mi->get_mesh();
 	double size = pm.is_valid() ? pm->get_size().x : 20.0;
 	double tile = std::max(a.value("tile_metres", 2.0), 0.05);
 	m->set_uv1_scale(Vector3(size / tile, size / tile, 1));
+	m->set_meta("tile_metres", tile);
 	m->set_texture_filter(BaseMaterial3D::TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC);
 	m->set_meta("library_id", to_godot(a.value("library_id", std::string())));
 	mi->set_material_override(m);
+	blend_floor_into_sky();
 	log("environment_changed", { { "floor", a.value("library_id", std::string()) } });
 	return { describe_environment(), false };
 }

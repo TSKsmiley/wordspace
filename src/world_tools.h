@@ -150,6 +150,8 @@ private:
 	ToolResult apply_sky_hdri(const godot::String &p_file, const nlohmann::json &a);
 	ToolResult apply_ground_textures(const godot::String &p_dir, const nlohmann::json &a);
 	godot::Node *scenery_node(const char *p_class, const char *p_name) const;
+	// Fades the floor's edge into the sky and matches a gradient sky's ground to the floor.
+	void blend_floor_into_sky();
 	// Copies a saved sky or sun onto the live one (other code holds pointers to those).
 	void copy_scenery_into(godot::Node *p_saved, godot::Node *p_live) const;
 	ToolResult import_library_model(const nlohmann::json &a);
