@@ -245,6 +245,23 @@ void remove_repeats(std::vector<Word> &words) {
 			}
 		}
 	}
+	// It also repeats the start of a sentence at the very end, cut off where the user let go:
+	// "give me a car. Give me a". Drop a trailing run of 3 or more words that copies an earlier
+	// run ending at most 3 words before it.
+	const int n = (int)words.size();
+	for (int m = n / 2; m >= 3; m--) {
+		const int tail = n - m;
+		for (int s = std::max(0, tail - m - 3); s + m <= tail; s++) {
+			bool same = true;
+			for (int k = 0; k < m && same; k++) {
+				same = norm_word(words[s + k].text) == norm_word(words[tail + k].text);
+			}
+			if (same) {
+				words.erase(words.begin() + tail, words.end());
+				return;
+			}
+		}
+	}
 }
 
 std::vector<float> resample_to_16k(const std::vector<float> &mono, double from_rate) {
