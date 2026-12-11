@@ -299,6 +299,16 @@ void Wordspace::_exit_tree() {
 	if (voice) {
 		voice->stop();
 	}
+	// Stop the audio streams and drop our references while the audio server still
+	// runs, or the microphone stream and its playback leak at exit.
+	for (AudioStreamPlayer *p : { mic_player, voice_player }) {
+		if (p) {
+			p->stop();
+			p->set_stream(Ref<AudioStream>());
+		}
+	}
+	voice_playback.unref();
+	mic_capture.unref();
 	claude.stop();
 	mcp.stop();
 	world_tools.on_exit(); // autosave while the world is still here, before behaviors shut down
