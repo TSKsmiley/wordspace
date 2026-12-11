@@ -129,6 +129,11 @@ public:
 	Transform3D hand_transform(const String &p_side) const;
 	void add_note(Behavior *p_b, const String &p_text);
 
+	// Edit mode (false): the builder owns B/Y (talk), grip (grab) and the sticks (moving around);
+	// behaviors read only trigger, A/X and menu. Play mode (true): behaviors get every button.
+	bool play_mode = false;
+	bool behavior_may_read(const String &p_button) const;
+
 	// Controller input for behaviors. hand: "left", "right" or "any".
 	// button: "trigger", "grip", "a"/"x", "b"/"y", "menu" or "stick" (click).
 	bool input_pressed(const String &p_button, const String &p_hand);

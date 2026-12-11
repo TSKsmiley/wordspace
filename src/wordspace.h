@@ -12,6 +12,7 @@
 #include "speech.h"
 #include "tts.h"
 #include "voice_menu.h"
+#include "locomotion.h"
 #include "graphics.h"
 #include "tutorial.h"
 #include "world_tools.h"
@@ -151,6 +152,7 @@ private:
 	XRController3D *left_hand = nullptr;
 	XRController3D *right_hand = nullptr;
 	Label3D *status_label = nullptr; // right wrist in VR (camera HUD on flatscreen)
+	Label3D *wrist_mode = nullptr; // "EDIT" / "PLAY" under the status
 	Label3D *reply_label = nullptr; // left wrist in VR (camera HUD on flatscreen)
 	std::vector<Node3D *> fallback_controller_meshes; // hidden once the runtime gives real models
 	std::vector<Node3D *> render_model_managers;
@@ -177,6 +179,13 @@ private:
 	AudioStreamPlayer *preview_player = nullptr;
 	Ref<AudioStreamGeneratorPlayback> preview_playback;
 	wordspace::VoiceMenu voice_menu;
+	// Edit mode (building) vs play mode (the world owns every button); hold menu to switch.
+	wordspace::Locomotion locomotion;
+	double menu_hold[2] = { 0.0, 0.0 };
+	bool menu_fired[2] = { false, false };
+	bool lobby_after_turn = false; // go_to_lobby: leave once Claude's turn is over
+	void set_play_mode(bool p_play, const String &p_why);
+	void update_modes(double p_delta);
 	bool voice_is_good = false;
 	String piper_program, voice_dir, good_model, perf_model;
 	AudioStreamPlayer *voice_player = nullptr;

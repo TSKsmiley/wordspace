@@ -745,6 +745,47 @@ void PrefabPowerButton::interact(double p_delta) {
 }
 
 // ---------------------------------------------------------------------------
+// Movement
+
+void PrefabMovement::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_speed", "speed"), &PrefabMovement::set_speed);
+	ClassDB::bind_method(D_METHOD("get_speed"), &PrefabMovement::get_speed);
+	ClassDB::bind_method(D_METHOD("set_turn", "turn"), &PrefabMovement::set_turn);
+	ClassDB::bind_method(D_METHOD("get_turn"), &PrefabMovement::get_turn);
+	ClassDB::bind_method(D_METHOD("set_snap_degrees", "degrees"), &PrefabMovement::set_snap_degrees);
+	ClassDB::bind_method(D_METHOD("get_snap_degrees"), &PrefabMovement::get_snap_degrees);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "speed"), "set_speed", "get_speed");
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "turn", PROPERTY_HINT_ENUM, "snap,smooth"), "set_turn", "get_turn");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "snap_degrees"), "set_snap_degrees", "get_snap_degrees");
+}
+
+void PrefabMovement::build() {
+	// A small glowing ring with arrows' worth of meaning: "movement is on in this world".
+	Ref<CylinderMesh> ring;
+	ring.instantiate();
+	ring->set_top_radius(0.12 * size);
+	ring->set_bottom_radius(0.12 * size);
+	ring->set_height(0.01);
+	marker = add_mesh("marker", ring, Color(0.3, 0.8, 1.0), nullptr, true);
+	if (label.is_empty()) {
+		label = "movement (play mode)";
+	}
+	add_label(Vector3(0, 0.08 * size, 0));
+}
+
+void PrefabMovement::interact(double p_delta) {
+	BehaviorHost *h = BehaviorHost::get_singleton();
+	if (!h) {
+		return;
+	}
+	bool play = h->play_mode;
+	set_visible(!play);
+	if (play && h->is_xr()) {
+		loco.step(h->input_stick("left"), h->input_stick("right"), p_delta);
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Library
 
 namespace prefab_library {
@@ -778,6 +819,9 @@ json list() {
 										{ "cabinet", "bool, default true; false puts the TV's own foot on the surface" }, { "glow", "screen glow light energy, default 0.5" } } },
 					{ "event", "tv_toggled" },
 					{ "tip", "Add a power_button with params {\"target\": <tv id>} to switch it." } },
+			{ { "name", "movement" },
+					{ "description", "Lets the user walk around in play mode with the thumbsticks, like in edit mode (left stick moves where they look, right stick turns). Add it when the user wants default movement in their game or world. Invisible in play mode; a small ring marks it in edit mode. One per world is enough." },
+					{ "params", { { "speed", "metres per second, default 2" }, { "turn", "\"snap\" (default) or \"smooth\"" }, { "snap_degrees", "default 30" } } } },
 			{ { "name", "power_button" },
 					{ "description", "A small round button that toggles another object (a tv, a toggle_switch, anything with toggle()). Its cap glows green while the target is on, red while off." },
 					{ "signals", json::array({ "pressed()" }) },
@@ -793,6 +837,7 @@ Prefab *create(const std::string &p_name) {
 	if (p_name == "lever") return memnew(PrefabLever);
 	if (p_name == "tv" || p_name == "television") return memnew(PrefabTV);
 	if (p_name == "power_button") return memnew(PrefabPowerButton);
+	if (p_name == "movement" || p_name == "locomotion") return memnew(PrefabMovement);
 	return nullptr;
 }
 

@@ -172,7 +172,14 @@ hand is "left", "right" or "any" (default). button is "trigger", "grip", "a" (or
   The usual way to make something clickable: `if clicked(): ...`
 - `rumble(hand="any", strength=0.5, seconds=0.1)`: haptic buzz.
 
-B/Y is also push-to-talk, so prefer trigger, grip and A/X. In flatscreen tests both hands are the
+The user is in **edit mode** (building: B/Y is talk, grip grabs, sticks move them around) or **play
+mode** (trying the world: every button belongs to behaviors, no talking, grabbing or moving). Holding
+the menu button for a second switches. In edit mode behaviors only see trigger, A/X and menu (the rest
+read as not pressed and the stick as zero); in play mode they see everything. So games and vehicles
+work in play mode; use trigger and A/X for things that should also work while building. If a world
+should still let the user walk around in play mode, add the `movement` prefab (it gives play mode the
+edit-mode stick movement), or read the sticks yourself. A behavior can't switch modes; the
+set_mode tool can (switch to play when the user wants to try what you built). In flatscreen tests both hands are the
 crosshair: left mouse or Enter = trigger, F = grip, 1 = A/X, 2 = B/Y, Tab = menu, arrows = stick.
 Don't use XRServer, XRController3D or Input directly; these helpers work in VR and flatscreen alike.
 
@@ -967,6 +974,14 @@ double BehaviorHost::input_value(const String &p_button, const String &p_hand) {
 		if (m & (1 << h)) v = std::max(v, (double)input_now[h].value[b]);
 	}
 	return v;
+}
+
+bool BehaviorHost::behavior_may_read(const String &p_button) const {
+	if (play_mode) {
+		return true;
+	}
+	int b = button_index(p_button);
+	return b == BTN_TRIGGER || b == BTN_AX || b == BTN_MENU;
 }
 
 Vector2 BehaviorHost::input_stick(const String &p_hand) {

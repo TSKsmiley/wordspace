@@ -307,12 +307,38 @@ func _tick(delta):
     notes = [e["text"] for e in events("note")]
     check(notes.count(f"clicked {aimed['id']} pressed=true") == 1 and not any(aside["id"] in n for n in notes),
           "clicked() fires once, only on the object pointed at", notes)
+    # Edit mode: the grip belongs to the builder (grab), so behaviors don't see it.
+    tool("get_errors", clear=True)
     tool("test_input", button="grip", hand="left", down=True)
     time.sleep(0.3)
     tool("test_input", button="grip", hand="left", down=False)
+    time.sleep(0.2)
+    check(not any(n.startswith("aim ") for n in (e["text"] for e in events("note"))),
+          "edit mode keeps the grip from behaviors", events("note"))
+    r, err = tool("set_mode", mode="play")
+    check(not err and r["mode"] == "play", "set_mode play", r)
+    tool("test_input", button="grip", hand="left", down=True)
+    time.sleep(0.3)
+    tool("test_input", button="grip", hand="left", down=False)
+    time.sleep(0.2)
     notes = [e["text"] for e in events("note")]
     check(f"aim {aimed['id']} pointing=true" in notes and f"aim {aimed['id']} pointing=false" in notes,
-          "aim_hit() names the object; is_pointing_at() is true only for it", notes)
+          "play mode: aim_hit() names the object; is_pointing_at() is true only for it", notes)
+    tool("set_mode", mode="edit")
+    tool("test_input", button="grip", hand="left")  # release the override
+    # Holding the menu button (Tab) for a second switches modes; a short press doesn't.
+    tool("test_input", button="menu", hand="right", down=True)
+    time.sleep(0.3)
+    tool("test_input", button="menu", hand="right", down=False)
+    time.sleep(0.2)
+    tool("test_input", button="menu", hand="right", down=True)
+    time.sleep(1.2)
+    tool("test_input", button="menu", hand="right", down=False)
+    time.sleep(0.2)
+    tool("test_input", button="menu", hand="right")
+    modes = [e["data"]["mode"] if "data" in e else e.get("mode") for e in tool("get_events", types=["mode"])[0]["events"]]
+    check(modes[-2:] == ["edit", "play"] and modes.count("play") == 2, "holding menu switches to play, a short press doesn't", modes)
+    tool("set_mode", mode="edit")
     write("behaviors/badbutton.gd", 'extends Behavior\nfunc _tick(delta):\n\tis_pressed("trigerr")\n')
     tool("attach_behavior", object_id=aimed["id"], script="behaviors/badbutton.gd")
     time.sleep(0.3)
@@ -324,7 +350,7 @@ func _tick(delta):
     # --- prefabs ---------------------------------------------------------------
     lp, _ = tool("list_prefabs")
     names = [p["name"] for p in lp["built_in"]]
-    check(all(n in names for n in ["push_button", "toggle_switch", "slider", "lever", "tv", "power_button"]), "list_prefabs lists the built-ins", names)
+    check(all(n in names for n in ["push_button", "toggle_switch", "slider", "lever", "tv", "power_button", "movement"]), "list_prefabs lists the built-ins", names)
     hub, _ = tool("spawn_cube", position=[3, 0.15, -3], color="gray")
     WALL = dict(position=[0, 1.6, -1.5], normal=[0, 0, 1])  # faces the camera, under the crosshair
 

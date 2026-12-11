@@ -58,6 +58,7 @@ add_library(wordspace SHARED
     src/speech.cpp
     src/tts.cpp
     src/voice_menu.cpp
+    src/locomotion.cpp
     src/graphics.cpp
     src/voice.cpp
     src/behavior.cpp

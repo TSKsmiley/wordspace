@@ -203,26 +203,41 @@ void Behavior::log_event(const String &p_type, const Dictionary &p_data) {
 
 bool Behavior::is_pressed(const String &p_button, const String &p_hand) const {
 	HOST_OR(false);
+	if (!h->behavior_may_read(p_button)) {
+		return false; // edit mode: the builder owns this button
+	}
 	return h->input_pressed(p_button, p_hand);
 }
 
 bool Behavior::just_pressed(const String &p_button, const String &p_hand) const {
 	HOST_OR(false);
+	if (!h->behavior_may_read(p_button)) {
+		return false; // edit mode: the builder owns this button
+	}
 	return h->input_just_pressed(p_button, p_hand);
 }
 
 bool Behavior::just_released(const String &p_button, const String &p_hand) const {
 	HOST_OR(false);
+	if (!h->behavior_may_read(p_button)) {
+		return false; // edit mode: the builder owns this button
+	}
 	return h->input_just_released(p_button, p_hand);
 }
 
 double Behavior::get_value(const String &p_button, const String &p_hand) const {
 	HOST_OR(0.0);
+	if (!h->behavior_may_read(p_button)) {
+		return 0.0; // edit mode: the builder owns this button
+	}
 	return h->input_value(p_button, p_hand);
 }
 
 Vector2 Behavior::get_stick(const String &p_hand) const {
 	HOST_OR(Vector2());
+	if (!h->play_mode) {
+		return Vector2(); // edit mode: the sticks move the user around
+	}
 	return h->input_stick(p_hand);
 }
 
@@ -247,6 +262,9 @@ bool Behavior::is_pointing_at(Node3D *p_node, const String &p_hand) const {
 
 bool Behavior::clicked(Node3D *p_node, const String &p_button, const String &p_hand) const {
 	HOST_OR(false);
+	if (!h->behavior_may_read(p_button)) {
+		return false;
+	}
 	Node3D *node = p_node ? p_node : get_target();
 	// A press counts for the hand that pressed it, and only if that hand points at the node.
 	for (const char *side : { "left", "right" }) {

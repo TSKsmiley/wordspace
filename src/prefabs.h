@@ -22,6 +22,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "locomotion.h"
+
 namespace godot {
 
 class Prefab : public StaticBody3D {
@@ -207,6 +209,30 @@ private:
 	Ref<StandardMaterial3D> cap_mat;
 	bool armed[2] = { false, false }; // start disarmed so a hand resting there doesn't press
 	int shown_state = -2;
+};
+
+// Thumbstick movement for play mode: the same movement edit mode has (left stick walks where
+// you look, right stick turns). Only a small marker shows, and only in edit mode.
+class PrefabMovement : public Prefab {
+	GDCLASS(PrefabMovement, Prefab)
+
+public:
+	String prefab_name() const override { return "movement"; }
+	void set_speed(double p_speed) { loco.speed = p_speed; }
+	double get_speed() const { return loco.speed; }
+	void set_turn(const String &p_turn) { loco.smooth_turn = p_turn == "smooth"; }
+	String get_turn() const { return loco.smooth_turn ? "smooth" : "snap"; }
+	void set_snap_degrees(double p_deg) { loco.snap_degrees = p_deg; }
+	double get_snap_degrees() const { return loco.snap_degrees; }
+
+protected:
+	static void _bind_methods();
+	void build() override;
+	void interact(double p_delta) override;
+
+private:
+	wordspace::Locomotion loco;
+	Node3D *marker = nullptr;
 };
 
 // The library of built-in prefabs, for the MCP tools.

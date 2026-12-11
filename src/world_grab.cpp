@@ -178,6 +178,13 @@ void WorldTools::grab_tick(double p_delta) {
 		}
 		String hn = HAND_NAMES[hand];
 		Held &h = held[hand];
+		if (bh->play_mode) {
+			// Play mode: the grip belongs to the world's behaviors.
+			if (h.object) {
+				grab_release(hand);
+			}
+			continue;
+		}
 		Transform3D ht = grab_hand_transform(hand);
 		if (h.object) {
 			Node3D *o = Object::cast_to<Node3D>(ObjectDB::get_instance(h.object));

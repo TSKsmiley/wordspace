@@ -235,6 +235,8 @@ void Wordspace::_ready() {
 		vs.status = [this](const String &t) { set_status(t); };
 		voice_menu.setup(vs);
 	}
+	wordspace::Locomotion::origin = origin;
+	wordspace::Locomotion::head = camera;
 	for (const String &a : user_args) {
 		if (a.begins_with("--seed-cube=")) {
 			// Test helper: start with a cube in the world, e.g. --seed-cube=0,0.15,-2
@@ -496,6 +498,20 @@ void Wordspace::build_rig() {
 		reply_label = make_panel("Reply", camera, Vector3(0, 0.32, -1.0), 0.0010, 1100);
 		reply_label->set_modulate(Color(0.85, 0.95, 1.0));
 	}
+	// The mode tag (EDIT / PLAY) sits under the status text.
+	wrist_mode = memnew(Label3D);
+	wrist_mode->set_name("Mode");
+	wrist_mode->set_text("EDIT");
+	wrist_mode->set_pixel_size(status_label->get_pixel_size() * 1.3);
+	wrist_mode->set_font_size(40);
+	wrist_mode->set_outline_size(10);
+	wrist_mode->set_draw_flag(Label3D::FLAG_DISABLE_DEPTH_TEST, true);
+	wrist_mode->set_billboard_mode(BaseMaterial3D::BILLBOARD_DISABLED);
+	wrist_mode->set_draw_flag(Label3D::FLAG_DOUBLE_SIDED, false);
+	wrist_mode->set_layer_mask(wordspace::WorldTools::HUD_LAYER);
+	wrist_mode->set_modulate(Color(0.45, 0.85, 1.0));
+	wrist_mode->set_position(Vector3(0, -status_label->get_pixel_size() * 300, 0));
+	status_label->add_child(wrist_mode);
 	set_status("Starting...");
 }
 
@@ -675,6 +691,7 @@ void Wordspace::_process(double p_delta) {
 		return r;
 	});
 	behaviors.process(p_delta);
+	update_modes(p_delta);
 	world_tools.process(p_delta);
 	room.process(p_delta);
 	lobby.process(p_delta);
@@ -727,6 +744,13 @@ void Wordspace::poll_claude() {
 			clear_ghosts_at = uptime + 1.5;
 			behaviors.end_turn();
 			tutorial.on_turn_done(ev.get("is_error", false));
+			if (lobby_after_turn) {
+				lobby_after_turn = false;
+				std::string err;
+				if (!lobby.choose(wordspace::LobbyChoice::Lobby, String(), err)) {
+					set_status(wordspace::to_godot(err));
+				}
+			}
 			turns_pending = std::max(0, turns_pending - 1);
 			if (ev.get("is_error", false)) {
 				set_status("Something went wrong: " + String(ev.get("result", "")).substr(0, 120));
@@ -782,6 +806,46 @@ void Wordspace::update_turn_status() {
 	set_status("\"" + turn_request + "\"\n" + line);
 }
 
+void Wordspace::set_play_mode(bool p_play, const String &p_why) {
+	if (behaviors.play_mode == p_play) {
+		return;
+	}
+	behaviors.play_mode = p_play;
+	UtilityFunctions::print("[mode] " + String(p_play ? "play" : "edit") + " (" + p_why + ")");
+	world_tools.log("mode", { { "mode", p_play ? "play" : "edit" }, { "why", wordspace::to_std(p_why) } });
+	String hold = xr_active ? "hold the menu button" : "hold Tab";
+	set_status(p_play ? "PLAY MODE\nThe world has every button. " + hold + " to edit."
+					  : "EDIT MODE\nTalk with B/Y, grab with grip, move with the sticks. " + hold + " to play.");
+	if (wrist_mode) {
+		wrist_mode->set_text(p_play ? "PLAY" : "EDIT");
+		wrist_mode->set_modulate(p_play ? Color(1.0, 0.7, 0.25) : Color(0.45, 0.85, 1.0));
+	}
+}
+
+void Wordspace::update_modes(double p_delta) {
+	// Hold the menu button (Tab on a PC) for 0.8 s to switch; a short press still goes to the world.
+	for (int h = 0; h < 2; h++) {
+		bool down = behaviors.input_pressed("menu", h == 0 ? "left" : "right");
+		if (!down) {
+			menu_hold[h] = 0.0;
+			menu_fired[h] = false;
+			continue;
+		}
+		menu_hold[h] += p_delta;
+		if (!menu_fired[h] && menu_hold[h] >= 0.8 && !lobby.active()) {
+			menu_fired[h] = true;
+			menu_fired[1 - h] = true; // flatscreen: both "hands" are the same key
+			menu_hold[1 - h] = menu_hold[h];
+			set_play_mode(!behaviors.play_mode, "menu held");
+			behaviors.rumble(h == 0 ? "left" : "right", 0.6, 0.12);
+		}
+	}
+	// Edit mode moves the user with the sticks; play mode leaves them to the world (see the movement prefab).
+	if (xr_active && !behaviors.play_mode && !lobby.active()) {
+		locomotion.step(behaviors.input_stick("left"), behaviors.input_stick("right"), p_delta);
+	}
+}
+
 void Wordspace::set_status(const String &p_text) {
 	if (status_label) {
 		status_label->set_text(p_text);
@@ -790,6 +854,9 @@ void Wordspace::set_status(const String &p_text) {
 
 void Wordspace::on_controller_button(const String &p_name, const String &p_hand) {
 	world_tools.on_button(p_name, p_hand, true);
+	if (behaviors.play_mode) {
+		return; // play mode: the world owns every button
+	}
 	room.on_button(p_name, p_hand, true); // the ruler uses the trigger while it is on
 	// Push to talk: hold B or Y on either controller.
 	if (p_name == "by_button") {
@@ -822,6 +889,10 @@ void Wordspace::_unhandled_input(const Ref<InputEvent> &p_event) {
 		return;
 	}
 	if (key && !key->is_echo() && key->get_keycode() == KEY_SPACE) {
+		if (key->is_pressed() && behaviors.play_mode) {
+			set_status("Play mode: hold Tab to go back to edit mode and talk.");
+			return;
+		}
 		if (key->is_pressed()) {
 			talk_begin();
 		} else {
@@ -847,6 +918,13 @@ void Wordspace::send_with_context(const String &p_text, const json &p_pointing, 
 	if (wordspace::VoiceMenu::is_menu_request(to_std(p_text))) {
 		voice_menu.open();
 		return;
+	}
+	{
+		String t = p_text.to_lower();
+		if (t.contains("play mode") || t.contains("test mode")) {
+			set_play_mode(true, "asked by voice");
+			return;
+		}
 	}
 	// "continue", "new world", ... in the lobby, and "lobby" / "main menu" in a world, are handled here, not by Claude.
 	if (lobby.handle_speech(p_text)) {
@@ -1206,6 +1284,18 @@ json Wordspace::tool_definitions() const {
 					{ "inputSchema", { { "type", "object" },
 											 { "properties", { { "quality", { { "type", "string" }, { "enum", { "good", "performance" } } } } } },
 											 { "required", json::array({ "quality" }) } } } },
+			{ { "name", "set_mode" },
+					{ "description", "Switch the user between edit mode (building: talking, grabbing, moving with the sticks) and play mode "
+									 "(trying the world: every controller button goes to behaviors; no talking until they hold the menu "
+									 "button for a second to come back). Switch to play when the user wants to try or play what you built." },
+					{ "inputSchema", { { "type", "object" }, { "properties", { { "mode", { { "type", "string" }, { "enum", json::array({ "edit", "play" }) } } } } }, { "required", json::array({ "mode" }) } } } },
+			{ { "name", "go_to_lobby" },
+					{ "description", "Take the user back to the lobby (the start screen) once this turn ends. The world is saved first." },
+					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
+			{ { "name", "move_user" },
+					{ "description", "Teleport the user: put their feet at position (metres, Y up), optionally turned to look at face_toward. "
+									 "Use it for \"take me there\" (the pointing hit point) or \"bring me to the table\"." },
+					{ "inputSchema", { { "type", "object" }, { "properties", { { "position", { { "type", "array" }, { "items", { { "type", "number" } } } } }, { "face_toward", { { "type", "array" }, { "items", { { "type", "number" } } } } } } }, { "required", json::array({ "position" }) } } } },
 			{ { "name", "open_voice_menu" },
 					{ "description", "Show the voice menu in front of the user, where they can hear every installed voice and pick the good and the performance voice." },
 					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
@@ -1340,6 +1430,39 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 			set_voice_quality(true);
 		}
 		return { graphics.status(), false };
+	}
+	if (p_name == "set_mode") {
+		std::string m = p_args.value("mode", std::string());
+		if (m != "edit" && m != "play") {
+			return { { { "error", "mode is \"edit\" or \"play\"" } }, true };
+		}
+		set_play_mode(m == "play", "set_mode");
+		return { { { "mode", m }, { "note", m == "play" ? "The user can't talk to you until they hold the menu button to come back to edit mode." : "" } }, false };
+	}
+	if (p_name == "go_to_lobby") {
+		lobby_after_turn = true;
+		return { { { "ok", true }, { "note", "Leaving for the lobby when this turn ends; the world is saved." } }, false };
+	}
+	if (p_name == "move_user") {
+		auto vec = [](const json &a, Vector3 &r) {
+			if (!a.is_array() || a.size() != 3) return false;
+			r = Vector3(a[0].get<double>(), a[1].get<double>(), a[2].get<double>());
+			return true;
+		};
+		Vector3 pos, face;
+		if (!p_args.contains("position") || !vec(p_args["position"], pos)) {
+			return { { { "error", "position is [x, y, z]" } }, true };
+		}
+		bool has_face = p_args.contains("face_toward") && vec(p_args["face_toward"], face);
+		if (xr_active) {
+			wordspace::Locomotion::teleport(pos, has_face ? &face : nullptr);
+		} else {
+			camera->set_global_position(pos + Vector3(0, 1.6, 0));
+			if (has_face && (face - pos).length() > 0.01) {
+				camera->look_at(Vector3(face.x, pos.y + 1.6, face.z), Vector3(0, 1, 0));
+			}
+		}
+		return { { { "feet", vec_json(pos) } }, false };
 	}
 	if (p_name == "open_voice_menu") {
 		voice_menu.open();

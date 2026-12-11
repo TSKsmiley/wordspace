@@ -55,6 +55,7 @@ godot --path game --xr-mode off -- --flat \
   cd ~/.local/share/wordspace-piper && venv/bin/python -m piper_tts.download_voices en_US-ryan-high en_US-libritts_r-medium
   ```
 - Two voices, both piper so they also run on the Frame: the **good voice** (a high-quality model, default `en_US-ryan-high`) on a PC and the **performance voice** (default `en_US-libritts_r-medium`) on the Frame. Say "good voice" / "performance voice", or "change your voice"; "performance mode" also switches to the performance voice.
+- **Edit and play mode:** you start in edit mode: B/Y talks, grip grabs, the left stick walks where you look and the right stick snap-turns. Hold the menu button (Tab on a PC) for a second to switch to play mode, where every controller button belongs to the world's behaviors (games, vehicles) and talking, grabbing and moving are off; hold it again to come back. The right wrist shows EDIT or PLAY. Want stick movement in play mode too? Ask for "default movement" (the `movement` prefab). Claude can switch modes (set_mode), teleport you ("take me there", move_user) and take you to the lobby (go_to_lobby).
 - **Voice menu:** say "voice menu" (or ask Claude) to open a panel with every installed voice. Point and pull the trigger on a voice to hear it, then press "good" or "performance" to give it that role. The choice is saved in `user://settings.cfg` and beats the flags.
 - Flags: `--mute` (no voice), `--piper=PATH`, `--good-voice=NAME`, `--voice=NAME` (performance), `--voice-quality=good|performance`. Without piper the app still runs, just silently.
 
