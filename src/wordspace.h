@@ -11,6 +11,7 @@
 #include "room_tools.h"
 #include "speech.h"
 #include "tts.h"
+#include "voice_menu.h"
 #include "graphics.h"
 #include "tutorial.h"
 #include "world_tools.h"
@@ -69,6 +70,8 @@ private:
 	void flush_queued_requests();
 	void setup_tts(const PackedStringArray &p_args);
 	bool set_voice_quality(bool p_good);
+	void preview_voice(const String &p_model);
+	void save_voice_settings();
 	String voice_path(const String &p_name) const;
 	bool use_voice(std::unique_ptr<wordspace::Voice> p_voice, bool p_good);
 	nlohmann::json list_voices() const;
@@ -170,6 +173,10 @@ private:
 	wordspace::Graphics graphics;
 	String graphics_arg; // --graphics=max|balanced|performance
 	std::unique_ptr<wordspace::Voice> voice;
+	std::unique_ptr<wordspace::PiperVoice> preview; // voice menu samples
+	AudioStreamPlayer *preview_player = nullptr;
+	Ref<AudioStreamGeneratorPlayback> preview_playback;
+	wordspace::VoiceMenu voice_menu;
 	bool voice_is_good = false;
 	String piper_program, voice_dir, good_model, perf_model;
 	AudioStreamPlayer *voice_player = nullptr;

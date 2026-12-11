@@ -55,6 +55,7 @@ godot --path game --xr-mode off -- --flat \
   cd ~/.local/share/wordspace-piper && venv/bin/python -m piper_tts.download_voices en_US-ryan-high en_US-libritts_r-medium
   ```
 - Two voices, both piper so they also run on the Frame: the **good voice** (a high-quality model, default `en_US-ryan-high`) on a PC and the **performance voice** (default `en_US-libritts_r-medium`) on the Frame. Say "good voice" / "performance voice", or "change your voice"; "performance mode" also switches to the performance voice.
+- **Voice menu:** say "voice menu" (or ask Claude) to open a panel with every installed voice. Point and pull the trigger on a voice to hear it, then press "good" or "performance" to give it that role. The choice is saved in `user://settings.cfg` and beats the flags.
 - Flags: `--mute` (no voice), `--piper=PATH`, `--good-voice=NAME`, `--voice=NAME` (performance), `--voice-quality=good|performance`. Without piper the app still runs, just silently.
 
 ## Milestone 2: live behaviors

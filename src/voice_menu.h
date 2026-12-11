@@ -1,0 +1,57 @@
+// The voice menu: a panel of cards, one per installed piper voice. Point at a
+// voice and pull the trigger (click on flatscreen) to hear it; then pick "Use as
+// good voice" or "Use as performance voice". Open it by saying "voice menu" (or
+// "choose a voice"), from the lobby too, or Claude opens it with open_voice_menu.
+// The choice is saved in user://settings.cfg. Runs the same on the Frame.
+#pragma once
+
+#include "lobby.h" // MenuCards
+
+#include <functional>
+#include <string>
+#include <vector>
+
+#include <godot_cpp/classes/node3d.hpp>
+
+namespace wordspace {
+
+class VoiceMenu {
+public:
+	struct Voice {
+		godot::String name; // e.g. en_US-ryan-high
+		godot::String path; // the .onnx
+	};
+	struct Setup {
+		godot::Node3D *root = nullptr; // the Wordspace node
+		godot::Node3D *head = nullptr;
+		std::function<std::vector<Voice>()> list;
+		std::function<void(const godot::String &)> preview; // speak a sample with this .onnx
+		std::function<godot::String()> good; // current good / performance .onnx
+		std::function<godot::String()> performance;
+		std::function<void(const godot::String &, bool)> assign; // (path, as_good)
+		std::function<void(const godot::String &)> status;
+	};
+
+	void setup(const Setup &p_setup) { links = p_setup; }
+	void open();
+	void close();
+	bool is_open() const { return root != nullptr; }
+	void process(double p_delta);
+
+	// Short readable name: en_US-ryan-high -> "Ryan (US, high quality)".
+	static godot::String display_name(const godot::String &p_voice);
+	// "voice menu", "choose a voice", "change your voice", "pick a voice" ...
+	static bool is_menu_request(const std::string &p_text);
+
+private:
+	void build();
+	void refresh();
+
+	Setup links;
+	godot::Node3D *root = nullptr;
+	MenuCards cards;
+	std::vector<Voice> voices;
+	godot::String selected; // path of the voice last previewed
+};
+
+} // namespace wordspace

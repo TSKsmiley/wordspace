@@ -14,8 +14,11 @@ rsync -avL --progress build-frame/ "$HOST":~/wordspace/
 # Speech model: base.en runs well on the headset's CPU (small.en too, if present, but slower)
 rsync -avL --progress game/models/ggml-base.en.bin "$HOST":.local/share/godot/app_userdata/Wordspace/models/
 
-# Voices: the good and the performance voice (VOICES="a b ..." to send others)
-VOICES="${VOICES:-en_US-ryan-high en_US-libritts_r-medium}"
+# Voices: every installed piper voice, so the in-VR voice menu lists them all
+# (VOICES="a b ..." to send only some)
+if [ -z "${VOICES:-}" ]; then
+  VOICES=$(ls "$HOME/.local/share/wordspace-piper/"*.onnx 2>/dev/null | xargs -n1 basename | sed 's/\.onnx$//')
+fi
 FILES=()
 for v in $VOICES; do
   FILES+=("$HOME/.local/share/wordspace-piper/$v.onnx" "$HOME/.local/share/wordspace-piper/$v.onnx.json")

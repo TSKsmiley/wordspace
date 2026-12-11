@@ -2,6 +2,7 @@
 
 #include <godot_cpp/classes/box_mesh.hpp>
 #include <godot_cpp/classes/box_shape3d.hpp>
+#include <godot_cpp/classes/config_file.hpp>
 #include <godot_cpp/classes/audio_stream_generator.hpp>
 #include <godot_cpp/classes/capsule_mesh.hpp>
 #include <godot_cpp/classes/torus_mesh.hpp>
@@ -206,6 +207,34 @@ void Wordspace::_ready() {
 	start_claude();
 	setup_voice();
 	setup_tts(user_args);
+	{
+		wordspace::VoiceMenu::Setup vs;
+		vs.root = this;
+		vs.head = camera;
+		vs.list = [this]() {
+			std::vector<wordspace::VoiceMenu::Voice> out;
+			PackedStringArray files = DirAccess::get_files_at(voice_dir);
+			for (const String &f : files) {
+				if (f.ends_with(".onnx")) {
+					out.push_back({ f.get_basename(), voice_dir + String("/") + f });
+				}
+			}
+			std::sort(out.begin(), out.end(), [](const auto &a, const auto &b) { return a.name < b.name; });
+			return out;
+		};
+		vs.preview = [this](const String &p) { preview_voice(p); };
+		vs.good = [this]() { return good_model; };
+		vs.performance = [this]() { return perf_model; };
+		vs.assign = [this](const String &p, bool good) {
+			(good ? good_model : perf_model) = p;
+			save_voice_settings();
+			if (good == voice_is_good) {
+				set_voice_quality(voice_is_good); // the voice in use changed: restart it
+			}
+		};
+		vs.status = [this](const String &t) { set_status(t); };
+		voice_menu.setup(vs);
+	}
 	for (const String &a : user_args) {
 		if (a.begins_with("--seed-cube=")) {
 			// Test helper: start with a cube in the world, e.g. --seed-cube=0,0.15,-2
@@ -299,9 +328,13 @@ void Wordspace::_exit_tree() {
 	if (voice) {
 		voice->stop();
 	}
+	if (preview) {
+		preview->stop();
+	}
+	preview_playback.unref();
 	// Stop the audio streams and drop our references while the audio server still
 	// runs, or the microphone stream and its playback leak at exit.
-	for (AudioStreamPlayer *p : { mic_player, voice_player }) {
+	for (AudioStreamPlayer *p : { mic_player, voice_player, preview_player }) {
 		if (p) {
 			p->stop();
 			p->set_stream(Ref<AudioStream>());
@@ -651,6 +684,7 @@ void Wordspace::_process(double p_delta) {
 	poll_claude();
 	update_turn_status();
 	update_tts();
+	voice_menu.process(p_delta);
 	update_controller_models();
 	graphics.process(p_delta);
 }
@@ -809,6 +843,11 @@ void Wordspace::log_event(const String &p_type, const Dictionary &p_data) {
 }
 
 void Wordspace::send_with_context(const String &p_text, const json &p_pointing, const json &p_hands) {
+	// "voice menu" / "choose a voice" opens the voice menu right away, in the lobby too.
+	if (wordspace::VoiceMenu::is_menu_request(to_std(p_text))) {
+		voice_menu.open();
+		return;
+	}
 	// "continue", "new world", ... in the lobby, and "lobby" / "main menu" in a world, are handled here, not by Claude.
 	if (lobby.handle_speech(p_text)) {
 		return;
@@ -914,6 +953,15 @@ void Wordspace::setup_tts(const PackedStringArray &p_args) {
 	String home = OS::get_singleton()->get_environment("HOME");
 	voice_dir = home + "/.local/share/wordspace-piper";
 	String good_name = "en_US-ryan-high", perf_name = "en_US-libritts_r-medium";
+	{
+		// The choice from the voice menu, if any (flags below still win).
+		Ref<ConfigFile> cfg;
+		cfg.instantiate();
+		if (cfg->load("user://settings.cfg") == OK) {
+			good_name = cfg->get_value("voice", "good", good_name);
+			perf_name = cfg->get_value("voice", "performance", perf_name);
+		}
+	}
 	String quality;
 	for (const String &a : p_args) {
 		if (a == "--mute") {
@@ -1005,7 +1053,59 @@ json Wordspace::list_voices() const {
 	return out;
 }
 
+void Wordspace::preview_voice(const String &p_model) {
+	if (voice) {
+		voice->interrupt(); // don't talk over the sample
+	}
+	if (preview) {
+		preview->stop();
+	}
+	auto v = std::make_unique<wordspace::PiperVoice>();
+	std::string error;
+	if (!v->start(to_std(piper_program), to_std(p_model), error)) {
+		set_status("Can't play that voice: " + to_godot(error));
+		return;
+	}
+	if (!preview_player) {
+		preview_player = memnew(AudioStreamPlayer);
+		preview_player->set_name("VoicePreview");
+		add_child(preview_player);
+	}
+	Ref<AudioStreamGenerator> gen;
+	gen.instantiate();
+	gen->set_mix_rate(v->sample_rate());
+	gen->set_buffer_length(0.5);
+	preview_player->stop();
+	preview_player->set_stream(gen);
+	preview_player->play();
+	preview_playback = preview_player->get_stream_playback();
+	v->say("Hi! I put a blue sofa where you pointed. Want a lamp next to it?");
+	preview = std::move(v);
+}
+
+void Wordspace::save_voice_settings() {
+	Ref<ConfigFile> cfg;
+	cfg.instantiate();
+	cfg->load("user://settings.cfg");
+	cfg->set_value("voice", "good", good_model.get_file().get_basename());
+	cfg->set_value("voice", "performance", perf_model.get_file().get_basename());
+	cfg->save("user://settings.cfg");
+}
+
 void Wordspace::update_tts() {
+	if (preview && preview_playback.is_valid()) {
+		int space = preview_playback->get_frames_available();
+		size_t n = space > 0 ? preview->take(voice_buf, (size_t)space) : 0;
+		if (n > 0) {
+			PackedVector2Array frames;
+			frames.resize((int64_t)n);
+			Vector2 *w = frames.ptrw();
+			for (size_t i = 0; i < n; i++) {
+				w[i] = Vector2(voice_buf[i], voice_buf[i]);
+			}
+			preview_playback->push_buffer(frames);
+		}
+	}
 	if (voice_playback.is_null()) {
 		return;
 	}
@@ -1102,6 +1202,9 @@ json Wordspace::tool_definitions() const {
 					{ "inputSchema", { { "type", "object" },
 											 { "properties", { { "quality", { { "type", "string" }, { "enum", { "good", "performance" } } } } } },
 											 { "required", json::array({ "quality" }) } } } },
+			{ { "name", "open_voice_menu" },
+					{ "description", "Show the voice menu in front of the user, where they can hear every installed voice and pick the good and the performance voice." },
+					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
 			{ { "name", "list_voices" },
 					{ "description", "List the installed voices. set_voice makes one the voice for the current quality (good or performance)." },
 					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
@@ -1233,6 +1336,10 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 			set_voice_quality(true);
 		}
 		return { graphics.status(), false };
+	}
+	if (p_name == "open_voice_menu") {
+		voice_menu.open();
+		return { { { "opened", true } }, false };
 	}
 	if (p_name == "list_voices") {
 		return { { { "voices", list_voices() }, { "folder", to_std(voice_dir) } }, false };
