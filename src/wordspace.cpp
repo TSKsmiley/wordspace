@@ -1271,6 +1271,16 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 	if (test_tools && p_name == "test_tutorial") {
 		return tutorial.test_tool(p_args);
 	}
+	if (test_tools && p_name == "test_look") {
+		// Flatscreen tests: put the head (the crosshair) at position, looking at target.
+		auto v = [](const json &j, Vector3 d) {
+			return j.is_array() && j.size() == 3 ? Vector3(j[0].get<double>(), j[1].get<double>(), j[2].get<double>()) : d;
+		};
+		Vector3 pos = v(p_args.value("position", json()), camera->get_global_position());
+		Vector3 target = v(p_args.value("target", json()), pos + Vector3(0, 0, -1));
+		camera->look_at_from_position(pos, target, Vector3(0, 1, 0));
+		return { { { "position", vec_json(camera->get_global_position()) }, { "forward", vec_json(-camera->get_global_basis().get_column(2)) } }, false };
+	}
 	return { "unknown tool: " + p_name, true };
 }
 

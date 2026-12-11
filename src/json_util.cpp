@@ -647,6 +647,22 @@ bool apply_properties(Object *p_obj, const json &p_props, std::string &r_error) 
 			r_error = "\"" + it.key() + "\" can't be set here; use attach_behavior for scripts";
 			return false;
 		}
+		if (name.begins_with("metadata/")) {
+			// Free-form metadata (e.g. "metadata/grabbable": false); null removes it.
+			StringName key = name.substr(9);
+			if (it.value().is_null()) {
+				p_obj->remove_meta(key);
+				continue;
+			}
+			Variant val;
+			std::string err;
+			if (!json_to_variant(it.value(), Variant::NIL, String(), val, err)) {
+				r_error = it.key() + ": " + err;
+				return false;
+			}
+			p_obj->set_meta(key, val);
+			continue;
+		}
 		int type = Variant::NIL;
 		String hint;
 		bool found = false;

@@ -95,6 +95,15 @@ public:
 	// Turn boundaries: begin when a user request goes to Claude, end on its result.
 	void begin_turn(const String &p_label);
 	void end_turn();
+	bool turn_in_progress() const { return turn_open; }
+	// The open turn's number (to end only a turn you began), -1 when none is open.
+	int64_t open_turn() const { return turn_open ? (int64_t)turn_number : -1; }
+	// Something outside a tool call changed the world in this turn (e.g. the user moved an object), so undo keeps it.
+	void mark_turn_changed() {
+		if (turn_open) {
+			turn_dirty = true;
+		}
+	}
 	// Behavior events Claude hasn't seen (switched off, errors), for the next <context>.
 	nlohmann::json take_unseen_events();
 

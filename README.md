@@ -25,6 +25,7 @@ Flags: `--no-lobby` starts straight in the last world (the old behaviour; the te
 ## MVP: point and say "there" (current)
 
 - **Push to talk:** hold B or Y on either controller, or hold Space in flatscreen. Speech is transcribed on the device with [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
+- **Grab and move things:** hold grip with your hand touching an object, or while pointing at one, and it follows your hand until you let go (thrown if it has physics). Each move is one undo step. In flatscreen, hold F while aiming the crosshair.
 - **Pointing words** (this, that, there, here, these, those) are matched to where you pointed when you said them: poses of both hands are kept for 15 s and looked up by each word's timestamp, minus 150 ms for reaction time. In VR the pointing hand is the one held further out and steadiest; in flatscreen the crosshair is the pointer.
 - **Ghosts:** each pointing word leaves a ghost controller and ray, live while you talk, so you can see what Claude will get. They fade after Claude acts.
 - Claude gets the transcript plus a `<context>` block with each pointing word's ray and hit.

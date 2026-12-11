@@ -192,6 +192,21 @@ private:
 	};
 	Target targets[3];
 	double sample_timer = 0.0;
+
+	// Grabbing objects with grip (world_grab.cpp). One held object per hand (0 left, 1 right).
+	struct Held {
+		uint64_t object = 0; // instance id of the top-level object under Objects, 0 = nothing held
+		godot::Transform3D offset; // object relative to the hand
+		godot::Vector3 start, last, velocity;
+		bool rigid = false, was_frozen = false;
+		int64_t turn = -1; // the undo turn this grab opened, -1 = it joined one already open
+		std::string how; // "touching" or "pointing"
+	};
+	Held held[2];
+	void grab_tick(double p_delta);
+	godot::Node3D *grab_target(int p_hand, const godot::Transform3D &p_hand_t, std::string &r_how) const;
+	void grab_release(int p_hand);
+	godot::Transform3D grab_hand_transform(int p_hand) const;
 };
 
 } // namespace wordspace

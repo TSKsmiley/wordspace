@@ -222,6 +222,8 @@ std::string WorldTools::instructions() {
 		   "\"Save that\" (or \"save this\") while pointing at an object means keep that one object as a reusable item: "
 		   "use the pointed object_id with save_prefab when that tool exists, naming it from what it is (\"tv\") unless the "
 		   "user gave a name. "
+		   "The user can grab and move any top-level object with grip (grab/release show in get_events); set "
+		   "metadata/grabbable to false with set_properties to pin something in place. "
 		   "World memory: after building something lasting or learning what the user wants in this world, add it to "
 		   "world_notes (a line or two, with object ids) so you remember it next session; read them when a world loads. "
 		   "After a visual change that matters, capture_view to check it looks right.";
@@ -1140,46 +1142,21 @@ void WorldTools::log(const std::string &p_type, json p_data) {
 }
 
 void WorldTools::on_button(const String &p_button, const String &p_hand, bool p_pressed) {
+	if (p_button == "grip_click") {
+		return; // grab and release are logged by the grab code (world_grab.cpp), with the object actually taken
+	}
 	Node3D *hand = p_hand == "left_hand" ? s.left_hand : s.right_hand;
 	if (!hand) {
 		return;
 	}
-	json data = { { "hand", to_std(p_hand) }, { "button", to_std(p_button) } };
-	bool grip = p_button == "grip_click";
-	if (grip) {
-		// What the hand is closing on: something within 10 cm of the hand, else what it points at.
-		Vector3 hp = hand->get_global_position();
-		String near;
-		double best = 0.1;
-		for (int i = 0; s.objects && i < s.objects->get_child_count(); i++) {
-			AABB b;
-			if (world_aabb(s.objects->get_child(i), b)) {
-				double d = (hp.clamp(b.position, b.position + b.size) - hp).length();
-				if (d <= best) {
-					best = d;
-					near = s.objects->get_child(i)->get_name();
-				}
-			}
-		}
-		if (!near.is_empty()) {
-			data["object"] = to_std(near);
-			data["how"] = "touching";
-		}
+	json data = { { "hand", to_std(p_hand) }, { "button", to_std(p_button) }, { "pressed", p_pressed } };
+	Dictionary hit = raycast(hand->get_global_transform());
+	if (!hit.is_empty()) {
+		json h = hit_json(hit);
+		data["pointing_at"] = h["object"];
+		data["point"] = h["point"];
 	}
-	if (!data.contains("object")) {
-		Dictionary hit = raycast(hand->get_global_transform());
-		if (!hit.is_empty()) {
-			json h = hit_json(hit);
-			data["pointing_at"] = h["object"];
-			data["point"] = h["point"];
-		}
-	}
-	if (grip) {
-		log(p_pressed ? "grab" : "release", data);
-	} else {
-		data["pressed"] = p_pressed;
-		log("button", data);
-	}
+	log("button", data);
 }
 
 void WorldTools::track_target(int p_which, const Transform3D &p_from, double p_dt) {
@@ -1214,6 +1191,7 @@ void WorldTools::track_target(int p_which, const Transform3D &p_from, double p_d
 
 void WorldTools::process(double p_delta) {
 	uptime += p_delta;
+	grab_tick(p_delta);
 
 	for (size_t i = 0; i < captures.size();) {
 		Capture &c = captures[i];

@@ -410,6 +410,39 @@ func _tick(delta):
     objs = [o for o in tool("list_objects")[0] if o["id"] == ins["id"]]
     check(objs and objs[0]["type"] == "PrefabTV", "the saved TV is a working PrefabTV again", objs)
 
+    # --- grabbing objects by hand (grip) -------------------------------------
+    tool("test_look", position=[0, 1.6, 0], target=[0, 1.6, -3])
+    tool("test_begin_turn", label="a cube to grab")
+    g, err = tool("spawn_cube", position=[0, 1.6, -3], color="orange")
+    tool("test_end_turn")
+    gid = g["id"]
+    tool("test_input", button="grip", hand="right", down=True)
+    time.sleep(0.3)
+    tool("test_look", position=[0, 1.6, 0], target=[2, 1.6, -3])
+    check(wait_for(lambda: obj(gid)["position"][0] > 1.5), "a grabbed cube follows the pointer", obj(gid))
+    tool("test_input", button="grip", hand="right", down=False)
+    time.sleep(0.3)
+    moved = obj(gid)["position"]
+    tool("test_look", position=[0, 1.6, 0], target=[0, 1.6, -3])
+    time.sleep(0.3)
+    check(obj(gid)["position"] == moved, "released cube stays where it was let go", obj(gid))
+    ev, _ = tool("get_events", types=["grab", "release"])
+    kinds = [(e["type"], e.get("object"), e.get("how")) for e in ev["events"]]
+    check(("grab", gid, "pointing") in kinds and any(k[0] == "release" and k[1] == gid for k in kinds),
+          "grab and release are in the event log", ev)
+    tool("test_begin_turn", label="undo the move")
+    u, err = tool("undo")
+    tool("test_end_turn")
+    check(not err and abs(obj(gid)["position"][0]) < 0.01, "undo puts a hand-moved object back", [u, obj(gid)])
+    tool("set_properties", path=gid, properties={"metadata/grabbable": False})
+    tool("test_input", button="grip", hand="right", down=True)
+    time.sleep(0.3)
+    tool("test_look", position=[0, 1.6, 0], target=[2, 1.6, -3])
+    time.sleep(0.3)
+    tool("test_input", button="grip", hand="right", down=False)
+    check(abs(obj(gid)["position"][0]) < 0.01, "grabbable = false pins an object", obj(gid))
+    tool("test_look", position=[0, 1.6, 0], target=[0, 1.6, -3])
+
     # system prompt carries the API; CLAUDE.md no longer imports it
     check("@.wordspace/behavior_api.md" not in read("CLAUDE.md"), "CLAUDE.md no longer imports the API doc")
 
