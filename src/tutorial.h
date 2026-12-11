@@ -108,6 +108,7 @@ private:
 		bool changed = false;
 	};
 	Turn turn;
+	bool step_pointed = false; // pointed at an object in any turn of this step (the move can come a turn later)
 	bool satisfied = false; // set as soon as the step's goal is met; advances when the turn ends
 
 	std::string interact_state() const; // on/off of every switch, button, TV and light

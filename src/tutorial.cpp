@@ -49,8 +49,8 @@ const std::vector<Tutorial::Step> &Tutorial::steps() {
 				"Point a controller at the floor and say \"put a sofa there\". I see where you point as you say the word.",
 				"Aim the crosshair at the floor and say \"put a sofa there\". I see where you aim as you say the word.", Check::There },
 		{ "move", "Move things",
-				"Point at the sofa and say \"move this\", then point somewhere else and say \"there\".",
-				"Aim at the sofa and say \"move this\", then aim somewhere else and say \"there\".", Check::This },
+				"Point at the sofa and say \"move this\", then point at an empty spot on the floor and say \"there\".",
+				"Aim at the sofa and say \"move this\", then aim at an empty spot on the floor and say \"there\".", Check::This },
 		{ "table", "Show sizes with your hands",
 				"Hold your hands apart and say \"put a coffee table this wide in front of the sofa\". I measure the gap between your hands.",
 				"On a headset you show sizes with your hands. Here, say a size: \"put a coffee table one metre wide in front of the sofa\".", Check::Hands },
@@ -207,6 +207,7 @@ void Tutorial::show_step(bool p_speak) {
 	satisfied = false;
 	done_flash = false;
 	turn = Turn();
+	step_pointed = false;
 	seen_status = seen_reply = 0.0;
 	interact_baseline = interact_state();
 	counter->set_text(vformat("TUTORIAL   %d / %d", step + 1, (int)steps().size()));
@@ -406,6 +407,7 @@ void Tutorial::on_request(const String &p_text, const json &p_pointing, const js
 				if ((w == "this" || w == "that" || w == "these" || w == "those") && hit.is_object() &&
 						!hit.value("object_id", std::string()).empty()) {
 					turn.pointed_at_object = true;
+					step_pointed = true;
 				}
 			}
 		}
@@ -423,7 +425,8 @@ bool Tutorial::check_turn() const {
 		case Check::There:
 			return turn.changed && (turn.words.count("there") || turn.words.count("here"));
 		case Check::This:
-			return turn.changed && turn.pointed_at_object;
+			// Any object counts, and Claude may ask where first and move it on the next turn.
+			return turn.changed && (turn.pointed_at_object || step_pointed);
 		case Check::Hands:
 			return turn.changed && (turn.hands || !links.xr);
 		case Check::Tool: {
