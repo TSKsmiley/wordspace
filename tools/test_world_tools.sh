@@ -124,7 +124,7 @@ PASS=0
 FAIL=0
 # call TOOL JSON -> prints the first text content (or the image description)
 call() {
-	curl -s "localhost:$PORT/mcp" -d "$(jq -nc --arg n "$1" --argjson a "$2" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:$n,arguments:$a}}')"
+	curl -s -H "Content-Type: application/json" "localhost:$PORT/mcp" -d "$(jq -nc --arg n "$1" --argjson a "$2" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:$n,arguments:$a}}')"
 }
 # check NAME TOOL ARGS JQ-EXPR: passes when the expression is true on {isError, value}
 check() {
@@ -216,6 +216,12 @@ if [ -n "$MOCK" ]; then
 	check "back to a gradient sky" set_environment '{"sky":{"top_color":"#2050a0","horizon_color":"#a0c0e0"}}' '.value.sky.type == "ProceduralSkyMaterial"'
 fi
 
+# --- world notes (Claude's memory of the world) -------------------------------
+check "no notes in a fresh world" world_notes '{}' '.isError == false and .value.notes == ""'
+check "add a note" world_notes '{"text":"- lamp: reading lamp the user wanted by the sofa"}' '.isError == false'
+check "append another note" world_notes '{"text":"- user calls this room the den"}' '.value.notes | test("lamp.*\\n.*den")'
+check "notes too long are refused" world_notes "{\"text\":\"$(printf 'x%.0s' $(seq 9000))\",\"mode\":\"replace\"}" '.isError == true'
+
 # --- save and load ----------------------------------------------------------
 mkdir -p "$WORLD/behaviors"
 printf 'extends Behavior\nfunc _tick(delta):\n\ttarget.rotate_y(delta * params.get("speed", 1.0))\n' >"$WORLD/behaviors/spin.gd"
@@ -225,9 +231,11 @@ check "save the world by name" save_world '{"name":"Living Room"}' '.isError == 
 check "save again without a name uses the current one" save_world '{}' '.isError == false and .value.name == "Living Room"'
 check "new world is empty" new_world '{}' '.isError == false'
 check "after new_world: no objects" list_objects '{}' '.value | length == 0'
+check "after new_world: no notes" world_notes '{}' '.value.notes == ""'
 check "after new_world: default sun colour" inspect '{"path":"Sun","properties":["light_color"]}' '.value.properties.light_color == "#ffffff" and .value.global_transform.euler_degrees[0] == -50'
 check "list worlds" list_worlds '{}' '([.value.worlds[].name] | index("Living Room") != null) and ([.value.worlds[].name] | index("before new") != null)'
 check "load by a loose name" load_world '{"name":"living room"}' '.isError == false and .value.behaviors_attached == 1 and .value.loaded == "Living Room"'
+check "loaded world brings its notes back" world_notes '{}' '.value.notes | test("den")'
 check "loaded objects are back" list_objects '{}' '[.value[].id] | (index("lamp") != null and index("pyramid") == null)'
 [ "${SKIP_NET:-0}" != 1 ] && check "loaded model kept its mesh" inspect '{"path":"duck"}' '.isError == false and .value.world_bounds != null'
 check "loaded floor" set_environment '{}' '.value.floor.size == 60'
@@ -238,10 +246,12 @@ call delete_node '{"path":"crate"}' >/dev/null
 stop_app
 check_file() { if [ -f "$1" ]; then PASS=$((PASS + 1)); echo "ok   $2"; else FAIL=$((FAIL + 1)); echo "FAIL $2"; fi; }
 check_file "$XDG_DATA_HOME/godot/app_userdata/Wordspace/saves/_autosave/objects.scn" "autosaved on exit"
+check_file "$XDG_DATA_HOME/godot/app_userdata/Wordspace/saves/living-room/CLAUDE.md" "notes saved as CLAUDE.md"
 start_app
 sleep 1
 check "restored the last session on launch" list_worlds '{}' '.value.current_world == "Living Room"'
 check "restored objects, minus the one deleted before quitting" list_objects '{}' '[.value[].id] | (index("lamp") != null and index("crate") == null)'
+check "restored notes" world_notes '{}' '.value.notes | test("reading lamp")'
 check "restored behaviors" list_behaviors '{}' '[.. | strings] | index("behaviors/spin.gd") != null'
 stop_app
 start_app --fresh

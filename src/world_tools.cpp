@@ -191,6 +191,10 @@ json WorldTools::definitions() {
 			{ { "name", "list_worlds" },
 					{ "description", "Saved worlds with when they were saved and how many objects they hold, and the current world's name." },
 					{ "inputSchema", obj_schema(json::object()) } },
+			{ { "name", "world_notes" },
+					{ "description", "Your memory of this world, saved with it as CLAUDE.md and shown to you after it is loaded. Keep it short and current: what you built and the ids, what the behaviors do, the user's wishes and names for things, rules of the world, unfinished plans. No arguments reads the notes; text with mode \"append\" (default) adds a line, \"replace\" rewrites them." },
+					{ "inputSchema", obj_schema({ { "text", str_prop("Markdown to add, or the whole new notes for replace.") },
+														{ "mode", { { "type", "string" }, { "enum", json::array({ "append", "replace" }) } } } }) } },
 			{ { "name", "get_events" },
 					{ "description", "What the user did recently: speech, what they looked at and pointed at (after a short dwell), button presses, grabs, and events that behaviors logged. Newest last." },
 					{ "inputSchema", obj_schema({ { "since_id", num_prop("Only events after this id (from an earlier call's last_id).") },
@@ -218,13 +222,15 @@ std::string WorldTools::instructions() {
 		   "\"Save that\" (or \"save this\") while pointing at an object means keep that one object as a reusable item: "
 		   "use the pointed object_id with save_prefab when that tool exists, naming it from what it is (\"tv\") unless the "
 		   "user gave a name. "
+		   "World memory: after building something lasting or learning what the user wants in this world, add it to "
+		   "world_notes (a line or two, with object ids) so you remember it next session; read them when a world loads. "
 		   "After a visual change that matters, capture_view to check it looks right.";
 }
 
 bool WorldTools::handles(const std::string &n) {
 	static const char *names[] = { "get_scene_tree", "inspect", "query_region", "get_class_info", "create_node",
 		"set_properties", "delete_node", "reparent_node", "capture_view", "get_events", "import_model", "search_models",
-		"save_world", "load_world", "new_world", "list_worlds", "set_environment" };
+		"save_world", "load_world", "new_world", "list_worlds", "set_environment", "world_notes" };
 	for (const char *x : names) {
 		if (n == x) {
 			return true;
@@ -273,6 +279,7 @@ ToolResult WorldTools::call(const std::string &n, const json &a) {
 	if (n == "new_world") return new_world(a);
 	if (n == "list_worlds") return list_worlds(a);
 	if (n == "set_environment") return set_environment(a);
+	if (n == "world_notes") return world_notes(a);
 	return err("unknown tool: " + n);
 }
 

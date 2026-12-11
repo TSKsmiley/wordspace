@@ -821,6 +821,10 @@ void Wordspace::send_with_context(const String &p_text, const json &p_pointing, 
 	if (tutorial.active()) {
 		context["tutorial"] = tutorial.context();
 	}
+	std::string notes = world_tools.take_unseen_notes();
+	if (!notes.empty()) {
+		context["world_notes"] = notes; // your notes on the world that was just loaded (world_notes tool)
+	}
 	json behavior_events = behaviors.take_unseen_events();
 	if (!behavior_events.empty()) {
 		context["behavior_events"] = behavior_events;

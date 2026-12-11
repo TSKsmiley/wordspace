@@ -8,6 +8,7 @@
 //                   behavior host's checked path
 //   behaviors/*.gd  copies of the behavior scripts
 //   meta.json       {name, saved_at, objects, behaviors, world_name}
+//   CLAUDE.md       Claude's notes on this world (world_notes), when it wrote any
 // "_autosave" is written every 30 s when something changed and on exit, and is
 // loaded on the next launch.
 #include "world_tools.h"
@@ -41,6 +42,7 @@ namespace {
 
 const char *AUTOSAVE = "_autosave";
 const char *SCENERY_META = "wordspace_scenery";
+const char *NOTES_FILE = "CLAUDE.md"; // Claude's notes on the world (world_notes)
 
 ToolResult fail(const std::string &m) {
 	return { m, true };
@@ -330,6 +332,9 @@ uint64_t WorldTools::world_signature() const {
 			stack.push_back(n->get_child(i));
 		}
 	}
+	for (unsigned char c : notes) {
+		mix(c);
+	}
 	return h;
 }
 
@@ -364,7 +369,8 @@ bool WorldTools::write_save(const std::string &p_slug, const std::string &p_disp
 	}
 	json meta = { { "name", p_display }, { "saved_at", to_std(Time::get_singleton()->get_datetime_string_from_system(false, true)) },
 		{ "objects", objects.size() }, { "behaviors", behaviors.size() }, { "world_name", current_world }, { "version", 1 } };
-	if (!write_text(tmp.path_join("behaviors.json"), behaviors.dump(1)) || !write_text(tmp.path_join("meta.json"), meta.dump(1))) {
+	if (!write_text(tmp.path_join("behaviors.json"), behaviors.dump(1)) || !write_text(tmp.path_join("meta.json"), meta.dump(1)) ||
+			(!notes.empty() && !write_text(tmp.path_join(NOTES_FILE), notes))) {
 		rm_rf(tmp);
 		r_error = "could not write the save files";
 		return false;
@@ -430,8 +436,13 @@ bool WorldTools::read_save(const std::string &p_slug, json &r_info, std::string 
 			}
 		}
 	}
+	notes = FileAccess::file_exists(dir.path_join(NOTES_FILE)) ? to_std(FileAccess::get_file_as_string(dir.path_join(NOTES_FILE))) : std::string();
+	notes_unseen = !notes.empty();
 	r_info = meta;
 	r_info["objects"] = n_objects;
+	if (!notes.empty()) {
+		r_info["world_notes"] = notes;
+	}
 	r_info["behaviors_attached"] = attached;
 	if (!errors.empty()) {
 		r_info["behavior_errors"] = errors;
@@ -568,6 +579,8 @@ void WorldTools::start_new_world(const std::string &p_name) {
 	}
 	merge_scenery(fresh);
 	memdelete(fresh);
+	notes.clear();
+	notes_unseen = false;
 	current_world = p_name;
 	restore_pending = false;
 	saved_signature = world_signature();
@@ -700,6 +713,37 @@ void WorldTools::on_exit() {
 	} else {
 		UtilityFunctions::print("[wordspace] Saving on exit failed: " + to_godot(e));
 	}
+}
+
+// ---------------------------------------------------------------- world notes
+
+std::string WorldTools::take_unseen_notes() {
+	if (!notes_unseen) {
+		return std::string();
+	}
+	notes_unseen = false;
+	return notes;
+}
+
+ToolResult WorldTools::world_notes(const json &a) {
+	static const size_t MAX_NOTES = 8000;
+	notes_unseen = false;
+	if (!a.contains("text") || !a["text"].is_string()) {
+		return { { { "world", current_world }, { "notes", notes } }, false };
+	}
+	std::string text = a["text"].get<std::string>();
+	std::string mode = a.value("mode", std::string("append"));
+	if (mode != "append" && mode != "replace") {
+		return { "mode is \"append\" or \"replace\"", true };
+	}
+	std::string next = mode == "replace" ? text : (notes.empty() ? text : (notes.back() == '\n' ? notes : notes + "\n") + text);
+	if (next.size() > MAX_NOTES) {
+		return { "notes would be " + std::to_string(next.size()) + " characters; keep them under " + std::to_string(MAX_NOTES) +
+						 ": replace them with a shorter summary",
+			true };
+	}
+	notes = next;
+	return { { { "saved_with_world", true }, { "characters", notes.size() }, { "notes", notes } }, false };
 }
 
 } // namespace wordspace

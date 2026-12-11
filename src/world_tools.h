@@ -50,6 +50,8 @@ public:
 
 	// For a start screen (lobby): Setup.restore_last = false, then these.
 	bool has_autosave() const;
+	// World notes for the next request's context once, after a world was loaded or restored ("" = none).
+	std::string take_unseen_notes();
 	nlohmann::json autosave_info() const; // {world_name, saved_at, objects} or null
 	bool load_autosave(std::string &r_error);
 	void start_new_world(const std::string &p_name); // empty world with the default sky/sun/floor
@@ -157,6 +159,7 @@ private:
 	ToolResult load_world(const nlohmann::json &a);
 	ToolResult new_world(const nlohmann::json &a);
 	ToolResult list_worlds(const nlohmann::json &a);
+	ToolResult world_notes(const nlohmann::json &a);
 	bool write_save(const std::string &p_slug, const std::string &p_display, nlohmann::json &r_info, std::string &r_error);
 	bool read_save(const std::string &p_slug, nlohmann::json &r_info, std::string &r_error);
 	void clear_world(bool p_scenery);
@@ -168,6 +171,8 @@ private:
 	std::string find_save(const std::string &p_name, std::string &r_error) const;
 	void autosave_tick(double p_delta);
 	std::string current_world; // display name of the loaded/saved world, "" = unnamed
+	std::string notes; // Claude's memory of this world (CLAUDE.md in the save folder)
+	bool notes_unseen = false; // notes came from a load/restore and Claude has not been shown them yet
 	std::vector<godot::Node *> blank_scenery; // copies of the starting sky/sun/floor, for new_world
 	bool restore_pending = false;
 	bool exited = false;
