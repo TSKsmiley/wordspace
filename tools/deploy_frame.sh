@@ -9,13 +9,17 @@ HOST="${1:-frame}"
 
 # The game
 ssh "$HOST" 'mkdir -p ~/wordspace ~/.local/share/godot/app_userdata/Wordspace/models ~/.local/share/wordspace-piper'
-rsync -av --progress build-frame/ "$HOST":~/wordspace/
+rsync -avL --progress build-frame/ "$HOST":~/wordspace/
 
 # Speech model: base.en runs well on the headset's CPU (small.en too, if present, but slower)
-rsync -av --progress game/models/ggml-base.en.bin "$HOST":.local/share/godot/app_userdata/Wordspace/models/
+rsync -avL --progress game/models/ggml-base.en.bin "$HOST":.local/share/godot/app_userdata/Wordspace/models/
 
-# Voices: every piper voice from the PC (both the good and the performance voice)
-rsync -av --progress --include='*.onnx' --include='*.onnx.json' --exclude='*' \
-  "$HOME/.local/share/wordspace-piper/" "$HOST":.local/share/wordspace-piper/
+# Voices: the good and the performance voice (VOICES="a b ..." to send others)
+VOICES="${VOICES:-en_US-ryan-high en_US-libritts_r-medium}"
+FILES=()
+for v in $VOICES; do
+  FILES+=("$HOME/.local/share/wordspace-piper/$v.onnx" "$HOME/.local/share/wordspace-piper/$v.onnx.json")
+done
+rsync -avL --progress "${FILES[@]}" "$HOST":.local/share/wordspace-piper/
 
 echo "Deployed. Start it on the headset with: ssh $HOST '~/wordspace/wordspace.arm64'"
