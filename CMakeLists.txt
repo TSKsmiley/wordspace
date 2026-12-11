@@ -78,6 +78,12 @@ add_library(wordspace SHARED
 
 target_link_libraries(wordspace PRIVATE godot-cpp httplib::httplib nlohmann_json::nlohmann_json whisper)
 
+# godot-cpp links libstdc++ statically. Keep those symbols private: exported, they replace the system
+# libstdc++ for other libraries in the process, and SteamVR's vrclient.so crashed in xrCreateInstance.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(wordspace PRIVATE "-Wl,--exclude-libs,ALL")
+endif()
+
 target_compile_definitions(wordspace PRIVATE WORDSPACE_GPU_SPEECH=$<BOOL:${WORDSPACE_GPU_SPEECH}>)
 
 get_target_property(GODOTCPP_SUFFIX godot-cpp GODOTCPP_SUFFIX)
