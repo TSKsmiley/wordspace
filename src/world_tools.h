@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <godot_cpp/classes/shader.hpp>
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/sub_viewport.hpp>
@@ -188,6 +189,7 @@ private:
 	bool saving_enabled = true;
 	double autosave_timer = 0.0;
 	uint64_t saved_signature = 0;
+	godot::Ref<godot::Shader> ring_shader; // floor/Horizon: floor fading into the sky (world_environment.cpp)
 	uint64_t change_count = 0; // tool calls that may have changed the world, part of world_signature()
 
 	ToolResult defer_download(const std::string &p_url, PendingImport::Kind p_kind, const nlohmann::json &a);

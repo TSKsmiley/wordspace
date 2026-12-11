@@ -17,6 +17,8 @@
 #include <godot_cpp/classes/panorama_sky_material.hpp>
 #include <godot_cpp/classes/plane_mesh.hpp>
 #include <godot_cpp/classes/procedural_sky_material.hpp>
+#include <godot_cpp/classes/shader.hpp>
+#include <godot_cpp/classes/shader_material.hpp>
 #include <godot_cpp/classes/sky.hpp>
 #include <godot_cpp/classes/surface_tool.hpp>
 #include <godot_cpp/classes/standard_material3d.hpp>
@@ -140,7 +142,7 @@ json WorldTools::describe_environment() const {
 			out["ambient"] = { { "energy", variant_to_json(env->get_ambient_light_energy()) }, { "color", variant_to_json(env->get_ambient_light_color()) } };
 			bool user_fog = env->has_meta("user_fog") && (bool)env->get_meta("user_fog");
 			out["fog"] = { { "enabled", user_fog && env->is_fog_enabled() }, { "density", variant_to_json(user_fog ? env->get_fog_density() : 0.0) },
-				{ "color", variant_to_json(env->get_fog_light_color()) }, { "horizon_haze", !user_fog && env->is_fog_enabled() } };
+				{ "color", variant_to_json(env->get_fog_light_color()) } };
 		}
 	}
 	if (DirectionalLight3D *sun = Object::cast_to<DirectionalLight3D>(scenery_node("DirectionalLight3D", "Sun"))) {
@@ -384,11 +386,12 @@ ToolResult WorldTools::set_environment(const json &a) {
 			}
 		}
 		if (o.contains("library_id")) {
-			if (!library_purpose.empty()) {
-				return fail("one library download per call: set the sky first, then the floor");
+			if (library_purpose == "sky") {
+				library_args["then_ground"] = o; // fetched after the sky, in the same call
+			} else {
+				library_purpose = "ground";
+				library_args = o;
 			}
-			library_purpose = "ground";
-			library_args = o;
 		}
 	}
 
@@ -504,31 +507,94 @@ void WorldTools::blend_floor_into_sky() {
 		ring->set_mesh(st->commit());
 		ring->set_meta("built_for", size);
 	}
-	ring->set_material_override(mat);
 	if (m.is_valid()) {
 		m->set_distance_fade(BaseMaterial3D::DISTANCE_FADE_DISABLED);
 	}
-	// Far away the ground takes the colour of the sky behind it (depth fog with full aerial
-	// perspective samples the sky, photo skies included), so the ring's edge and the floor's
-	// texture both melt into the horizon. Nothing near the user is touched. Fog the user asked
-	// for (set_environment fog) replaces this haze.
+	// The ring is the floor (a copy of its material, so it is lit exactly the same) with a second pass
+	// on top that fades in what the sky shows in that direction: a photo sky's own ground, or a
+	// gradient sky's horizon. So the far ground and the sky meet with no edge at all.
+	if (ring_shader.is_null()) {
+		ring_shader.instantiate();
+		ring_shader->set_code(R"(shader_type spatial;
+render_mode unshaded, blend_mix, depth_draw_never, shadows_disabled, fog_disabled;
+uniform float blend_start = 10.0;
+uniform float blend_end = 150.0;
+uniform bool has_panorama = false;
+uniform sampler2D panorama : filter_linear, source_color, hint_default_black;
+uniform mat3 sky_orientation = mat3(1.0);
+uniform vec3 horizon_color : source_color = vec3(0.6, 0.7, 0.8);
+uniform float sky_energy = 1.0;
+varying vec3 world_pos;
+void vertex() {
+	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+void fragment() {
+	vec3 sky = horizon_color;
+	if (has_panorama) {
+		vec3 d = sky_orientation * normalize(world_pos - CAMERA_POSITION_WORLD);
+		vec2 pc = vec2(atan(d.x, -d.z), acos(clamp(d.y, -1.0, 1.0)));
+		if (pc.x < 0.0) {
+			pc.x += 2.0 * PI;
+		}
+		sky = textureLod(panorama, pc / vec2(2.0 * PI, PI), 0.0).rgb;
+	}
+	ALBEDO = sky * sky_energy;
+	ALPHA = smoothstep(blend_start, blend_end, length(world_pos.xz));
+}
+)");
+	}
+	Ref<ShaderMaterial> rm;
+	Ref<Material> base = ring->get_material_override();
+	if (base.is_valid() && base->get_next_pass().is_valid()) {
+		rm = base->get_next_pass();
+	}
+	if (rm.is_null() || rm->get_shader() != ring_shader) {
+		rm.instantiate();
+		rm->set_shader(ring_shader);
+	}
+	Ref<Material> copy;
+	if (mat.is_valid()) {
+		copy = mat->duplicate(false);
+	} else {
+		Ref<StandardMaterial3D> plain;
+		plain.instantiate();
+		plain->set_albedo(Color(0.35, 0.38, 0.42));
+		copy = plain;
+	}
+	copy->set_next_pass(rm);
+	ring->set_material_override(copy);
 	WorldEnvironment *we = Object::cast_to<WorldEnvironment>(scenery_node("WorldEnvironment", nullptr));
 	Ref<Environment> env = we ? we->get_environment() : Ref<Environment>();
-	if (env.is_valid() && !(env->has_meta("user_fog") && (bool)env->get_meta("user_fog"))) {
-		env->set_fog_enabled(true);
-		env->set_fog_mode(Environment::FOG_MODE_DEPTH);
-		env->set_fog_density(1.0);
-		env->set_fog_depth_begin(outer * 0.15);
-		env->set_fog_depth_end(outer * 0.85);
-		env->set_fog_depth_curve(1.0);
-		env->set_fog_aerial_perspective(1.0);
-		env->set_fog_sky_affect(0.0);
-	}
-	if (env.is_valid() && env->get_sky().is_valid()) {
-		if (ProceduralSkyMaterial *psky = Object::cast_to<ProceduralSkyMaterial>(env->get_sky()->get_material().ptr())) {
-			psky->set_ground_horizon_color(psky->get_sky_horizon_color());
+	bool panorama = false;
+	double sky_energy = 1.0;
+	if (env.is_valid()) {
+		sky_energy = env->get_bg_energy_multiplier();
+		if (env->get_sky().is_valid()) {
+			Ref<Material> sm = env->get_sky()->get_material();
+			if (PanoramaSkyMaterial *pan = Object::cast_to<PanoramaSkyMaterial>(sm.ptr())) {
+				panorama = pan->get_panorama().is_valid();
+				rm->set_shader_parameter("panorama", pan->get_panorama());
+				sky_energy *= pan->get_energy_multiplier();
+			} else if (ProceduralSkyMaterial *psky = Object::cast_to<ProceduralSkyMaterial>(sm.ptr())) {
+				psky->set_ground_horizon_color(psky->get_sky_horizon_color());
+				rm->set_shader_parameter("horizon_color", psky->get_sky_horizon_color());
+				sky_energy *= psky->get_energy_multiplier();
+			}
+		} else {
+			rm->set_shader_parameter("horizon_color", env->get_bg_color());
+		}
+		rm->set_shader_parameter("sky_orientation", Basis::from_euler(env->get_sky_rotation()).inverse());
+		// The old depth-fog haze (837d1b5) is gone; fog only when the user asked for it.
+		if (!(env->has_meta("user_fog") && (bool)env->get_meta("user_fog"))) {
+			env->set_fog_enabled(false);
 		}
 	}
+	rm->set_shader_parameter("has_panorama", panorama);
+	// A photo sky's own ground takes over soon after the floor's edge (a wide, soft blend reads as
+	// one landscape; a narrow one as a seam). A gradient sky's horizon colour only far away.
+	rm->set_shader_parameter("blend_start", half);
+	rm->set_shader_parameter("blend_end", panorama ? std::max(40.0, half * 2.5) : std::max(150.0, half * 4.0));
+	rm->set_shader_parameter("sky_energy", sky_energy);
 	update_ground_fill();
 }
 

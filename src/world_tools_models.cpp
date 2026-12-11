@@ -108,6 +108,7 @@ json WorldTools::run_search(const json &a) const {
 	static const std::vector<LibraryAsset> none;
 	auto cit = catalogs.find(a.value("kind", std::string("model")));
 	const std::vector<LibraryAsset> &catalog = cit == catalogs.end() ? none : cit->second;
+	const bool ground = a.value("kind", std::string("model")) == "ground";
 	for (const LibraryAsset &m : catalog) {
 		std::string name = lower(m.name), cat = lower(m.category), id = lower(m.id);
 		double score = 0.0;
@@ -133,6 +134,22 @@ json WorldTools::run_search(const json &a) const {
 		}
 		if (!q.empty() && matched == (int)q.size()) {
 			score *= 2.0; // every word matched
+		}
+		if (ground) {
+			// "grass" should find a lawn, not "Leafy Grass" (fallen leaves): a ground texture named for
+			// another surface the user didn't ask for ranks lower.
+			static const char *other[] = { "leaf", "leav", "leafy", "autumn", "dry", "dead", "rock", "rocky", "snow", "mud",
+				"muddy", "path", "sand", "gravel", "moss", "mossy", "stone", "dirt", "forest", "root", "brick" };
+			for (const std::string &nw : words(m.name)) {
+				std::string sw = stem(nw);
+				bool asked = std::find(q.begin(), q.end(), sw) != q.end();
+				for (const char *o : other) {
+					if (!asked && (sw == o || nw == o)) {
+						score *= 0.6;
+						break;
+					}
+				}
+			}
 		}
 		score += std::log10(1.0 + (double)m.downloads) * 0.1; // popular models tend to be better
 		hits.push_back({ score, &m });
@@ -186,7 +203,11 @@ ToolResult WorldTools::fetch_library(const json &a, const std::string &p_purpose
 	if (FileAccess::file_exists(marker)) {
 		String main = library_dir(id).path_join(FileAccess::get_file_as_string(marker).strip_edges());
 		if (FileAccess::file_exists(main) || p_purpose == "ground") {
-			return finish_library(a, p_purpose, main);
+			ToolResult r = finish_library(a, p_purpose, main);
+			if (!r.is_error && a.contains("then_ground") && a["then_ground"].is_object()) {
+				return fetch_library(a["then_ground"], "ground"); // sky and floor in one set_environment call
+			}
+			return r;
 		}
 	}
 	json args = a;
@@ -361,6 +382,31 @@ bool WorldTools::step_job(PendingImport &p) {
 			if (mf.is_valid()) {
 				mf->store_string(purpose == "ground" ? String(".") : p.main_file.get_file());
 				mf->close();
+			}
+			if (purpose == "sky" && p.args.contains("then_ground") && p.args["then_ground"].is_object()) {
+				// Sky done; the same job goes on to the floor texture asked for in the same call.
+				ToolResult sky = finish_library(p.args, purpose, p.main_file);
+				if (sky.is_error) {
+					return answer(sky);
+				}
+				json g = p.args["then_ground"];
+				std::string gid = g.value("library_id", std::string());
+				if (gid.empty() || to_godot(gid).validate_filename() != to_godot(gid)) {
+					return answer(fail("floor.library_id looks wrong; use one from search_models kind ground"));
+				}
+				std::string gres = g.value("resolution", std::string("1k"));
+				if (FileAccess::file_exists(library_dir(gid).path_join(to_godot(gres + ".ground")))) {
+					return answer(finish_library(g, "ground", library_dir(gid)));
+				}
+				g["purpose"] = "ground";
+				g["resolution"] = gres;
+				p.args = g;
+				p.kind = PendingImport::LIBRARY_FILES;
+				std::string e;
+				if (!p.download->start(library_api() + "/files/" + gid, e)) {
+					return answer(fail(e));
+				}
+				return true;
 			}
 			return answer(finish_library(p.args, purpose, p.main_file));
 		}

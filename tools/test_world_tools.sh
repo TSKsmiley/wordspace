@@ -54,7 +54,8 @@ JSON
 		cp "$M/dl/textures/CesiumLogoFlat.png" "$M/dl/textures/grass_nor_gl_1k.png"
 		cp "$M/dl/textures/CesiumLogoFlat.png" "$M/dl/textures/grass_arm_1k.png"
 		echo '{"test_sunset": {"name": "Sunset Beach", "categories": ["outdoor", "sunrise-sunset"], "tags": ["sunset", "beach", "sea"]}}' >"$M/assets_hdris"
-		echo '{"test_grass": {"name": "Grass Meadow", "categories": ["terrain", "natural"], "tags": ["grass", "lawn", "green"]}}' >"$M/assets_textures"
+		echo '{"leafy_grass": {"name": "Leafy Grass", "categories": ["terrain"], "tags": ["grass", "leaves", "autumn"], "download_count": 90000},
+ "test_grass": {"name": "Grass Meadow", "categories": ["terrain", "natural"], "tags": ["grass", "lawn", "green"], "download_count": 100}}' >"$M/assets_textures"
 		cat >"$M/files/test_sunset" <<JSON
 {"hdri": {"1k": {"hdr": {"url": "$U/missing.hdr"}}, "2k": {"hdr": {"url": "$U/test_sunset_2k.hdr", "size": 1, "md5": "x"}}}}
 JSON
@@ -208,12 +209,12 @@ check "sunset keeps the ground lit" set_environment '{"time_of_day":18}' '.isErr
 check "sunset sun still bright enough" inspect '{"path":"Sun","properties":["light_energy"]}' '.value.properties.light_energy >= 0.35'
 check "low sun: ground fill light tops the ground up" set_environment '{"sun":{"elevation":8,"energy":0.7}}' '.isError == false'
 check "ground fill is on" inspect '{"path":"WorldEnvironment/GroundFill","properties":["light_energy","visible"]}' '.value.properties.light_energy > 0.3'
-check "distant ground fades into the sky (horizon haze)" set_environment '{}' '.value.fog.horizon_haze == true and .value.fog.enabled == false'
+check "distant ground turns into the sky (overlay pass on the ring)" inspect '{"path":"floor/Horizon"}' 'tostring | test("next_pass")'
 check "floor runs on to the horizon" inspect '{"path":"floor/Horizon"}' '.isError == false and .value.world_bounds.size[0] >= 1000'
 check "night: dark sky" set_environment '{"time_of_day":23}' '.isError == false and .value.ambient.energy < 0.3'
 check "noon with fog, sun and floor tweaks" set_environment '{"time_of_day":12,"fog":{"density":0.02,"color":"#c0d0e0"},"sun":{"azimuth":90,"elevation":40,"color":"#fff0d0"},"floor":{"color":"#406030","size":60}}' \
 	'.isError == false and .value.fog.enabled == true and .value.sun.azimuth == 90 and .value.sun.elevation == 40 and .value.floor.size == 60 and .value.floor.color == "#406030"'
-check "fog off brings the horizon haze back" set_environment '{"fog":{"enabled":false}}' '.value.fog.enabled == false and .value.fog.horizon_haze == true'
+check "fog off" set_environment '{"fog":{"enabled":false}}' '.value.fog.enabled == false'
 check "gradient sky colours" set_environment '{"sky":{"top_color":"#102040","horizon_color":"#ff9050"}}' '.value.sky.top_color == "#102040"'
 if [ -n "$MOCK" ]; then
 	check "search skies" search_models '{"query":"sunset","kind":"sky"}' '.value.results[0].library_id == "test_sunset" and (.value.use_with | test("sky"))'
@@ -223,6 +224,8 @@ if [ -n "$MOCK" ]; then
 	check "grass floor from the library" set_environment '{"floor":{"library_id":"test_grass","tile_metres":3}}' \
 		'.isError == false and .value.floor.library_id == "test_grass"'
 	check "ground texture uses the ARM map for roughness and occlusion" inspect '{"path":"floor/MeshInstance3D"}' 'tostring | test("roughness_texture_channel[^,]*1")'
+	check "sky and floor downloads in one call" set_environment '{"sky":{"library_id":"test_sunset","resolution":"4k"},"floor":{"library_id":"test_grass","resolution":"2k"}}' \
+		'.isError == false and .value.sky.library_id == "test_sunset" and .value.floor.library_id == "test_grass"'
 	check "back to a gradient sky" set_environment '{"sky":{"top_color":"#2050a0","horizon_color":"#a0c0e0"}}' '.value.sky.type == "ProceduralSkyMaterial"'
 fi
 
