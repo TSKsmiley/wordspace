@@ -55,7 +55,15 @@ void VoiceMenu::close() {
 	}
 }
 
+// MenuCards are laid out for the lobby's tall cards: move the text up and shrink it for these short ones.
+void VoiceMenu::fit(MenuCard *p_card, double p_h) {
+	p_card->title->set_font_size(52);
+	p_card->title->set_position(Vector3(0, p_h * 0.12, 0.02));
+	p_card->subtitle->set_position(Vector3(0, -p_h * 0.25, 0.02));
+}
+
 void VoiceMenu::build() {
+	details.clear();
 	root = memnew(Node3D);
 	root->set_name("VoiceMenu");
 	links.root->add_child(root);
@@ -66,8 +74,8 @@ void VoiceMenu::build() {
 	fwd.y = 0;
 	fwd = fwd.length() > 0.01 ? fwd.normalized() : Vector3(0, 0, -1);
 	Vector3 center = head.origin + fwd * 1.35 + Vector3(0, -0.1, 0);
-	root->set_global_transform(Transform3D(Basis::looking_at(-fwd, Vector3(0, 1, 0)), center));
-	// looking_at(-fwd) points -Z away from the user, so the cards' +Z faces them.
+	root->set_global_transform(Transform3D(Basis::looking_at(fwd, Vector3(0, 1, 0)), center));
+	// looking_at(fwd) points -Z away from the user, so the cards' fronts (+Z) face them.
 
 	cards.glow = 1.0;
 	const int cols = 3;
@@ -79,14 +87,18 @@ void VoiceMenu::build() {
 		int in_row = std::min(cols, (int)voices.size() - r * cols);
 		double x = (c - (in_row - 1) / 2.0) * (w + gap);
 		double y = top - (r + 0.5) * (h + gap);
-		cards.add(root, "voice:" + itos((int64_t)i), display_name(voices[i].name), "", Color(0.35, 0.75, 1.0), Vector2(w, h),
-				Transform3D(Basis(), Vector3(x, y, 0)));
+		String name = display_name(voices[i].name);
+		int paren = name.find(" (");
+		MenuCard *card = cards.add(root, "voice:" + itos((int64_t)i), paren > 0 ? name.substr(0, paren) : name, "", Color(0.35, 0.75, 1.0),
+				Vector2(w, h), Transform3D(Basis(), Vector3(x, y, 0)));
+		details.push_back(paren > 0 ? name.substr(paren + 2).trim_suffix(")") : String());
+		fit(card, h);
 	}
 	double y = top - (rows + 0.5) * (h + gap) - 0.03;
 	const double aw = 0.5;
-	cards.add(root, "good", "Use as good voice", "for the PC", Color(0.45, 1.0, 0.55), Vector2(aw, h), Transform3D(Basis(), Vector3(-(aw + gap), y, 0)));
-	cards.add(root, "performance", "Use as performance voice", "for the Frame", Color(1.0, 0.75, 0.3), Vector2(aw, h), Transform3D(Basis(), Vector3(0, y, 0)));
-	cards.add(root, "close", "Close", "", Color(0.75, 0.75, 0.85), Vector2(aw, h), Transform3D(Basis(), Vector3(aw + gap, y, 0)));
+	fit(cards.add(root, "good", "Good voice", "use on the PC", Color(0.45, 1.0, 0.55), Vector2(aw, h), Transform3D(Basis(), Vector3(-(aw + gap), y, 0))), h);
+	fit(cards.add(root, "performance", "Performance", "use on the Frame", Color(1.0, 0.75, 0.3), Vector2(aw, h), Transform3D(Basis(), Vector3(0, y, 0))), h);
+	fit(cards.add(root, "close", "Close", "", Color(0.75, 0.75, 0.85), Vector2(aw, h), Transform3D(Basis(), Vector3(aw + gap, y, 0))), h);
 	refresh();
 }
 
@@ -108,7 +120,7 @@ void VoiceMenu::refresh() {
 		if (voices[i].path == selected) {
 			role = String("> listening") + (role.is_empty() ? String() : " / " + role);
 		}
-		c->subtitle->set_text(role);
+		c->subtitle->set_text(i < details.size() ? details[i] + (role.is_empty() ? String() : "\n" + role) : role);
 		c->title->set_modulate(voices[i].path == selected ? Color(1.0, 0.95, 0.6) : Color(0.95, 0.97, 1.0));
 	}
 	cards.set_enabled(cards.find("good"), !selected.is_empty());

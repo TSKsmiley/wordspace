@@ -45,12 +45,14 @@ public:
 
 private:
 	void build();
+	void fit(MenuCard *p_card, double p_h);
 	void refresh();
 
 	Setup links;
 	godot::Node3D *root = nullptr;
 	MenuCards cards;
 	std::vector<Voice> voices;
+	std::vector<String> details; // "US, medium" per voice card
 	godot::String selected; // path of the voice last previewed
 };
 

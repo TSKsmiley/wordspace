@@ -228,7 +228,7 @@ void Wordspace::_ready() {
 		vs.assign = [this](const String &p, bool good) {
 			(good ? good_model : perf_model) = p;
 			save_voice_settings();
-			if (good == voice_is_good) {
+			if (voice && good == voice_is_good) {
 				set_voice_quality(voice_is_good); // the voice in use changed: restart it
 			}
 		};
@@ -963,9 +963,10 @@ void Wordspace::setup_tts(const PackedStringArray &p_args) {
 		}
 	}
 	String quality;
+	bool mute = false;
 	for (const String &a : p_args) {
 		if (a == "--mute") {
-			return;
+			mute = true; // still resolve the voices, so the voice menu shows their roles
 		} else if (a.begins_with("--piper=")) {
 			piper_program = a.substr(8);
 		} else if (a.begins_with("--voice=")) {
@@ -982,6 +983,9 @@ void Wordspace::setup_tts(const PackedStringArray &p_args) {
 	}
 	good_model = voice_path(good_name);
 	perf_model = voice_path(perf_name);
+	if (mute) {
+		return;
+	}
 	bool good = quality.is_empty() ? graphics.is_forward_plus() : quality == "good";
 	set_voice_quality(good);
 }
