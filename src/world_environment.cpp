@@ -138,7 +138,9 @@ json WorldTools::describe_environment() const {
 			sky["rotation_degrees"] = std::round(Math::rad_to_deg(env->get_sky_rotation().y));
 			out["sky"] = sky;
 			out["ambient"] = { { "energy", variant_to_json(env->get_ambient_light_energy()) }, { "color", variant_to_json(env->get_ambient_light_color()) } };
-			out["fog"] = { { "enabled", env->is_fog_enabled() }, { "density", variant_to_json(env->get_fog_density()) }, { "color", variant_to_json(env->get_fog_light_color()) } };
+			bool user_fog = env->has_meta("user_fog") && (bool)env->get_meta("user_fog");
+			out["fog"] = { { "enabled", user_fog && env->is_fog_enabled() }, { "density", variant_to_json(user_fog ? env->get_fog_density() : 0.0) },
+				{ "color", variant_to_json(env->get_fog_light_color()) }, { "horizon_haze", !user_fog && env->is_fog_enabled() } };
 		}
 	}
 	if (DirectionalLight3D *sun = Object::cast_to<DirectionalLight3D>(scenery_node("DirectionalLight3D", "Sun"))) {
@@ -261,14 +263,26 @@ ToolResult WorldTools::set_environment(const json &a) {
 		}
 		double energy;
 		if (get_num(o, "energy", energy)) env->set_ambient_light_energy(std::clamp(energy, 0.0, 16.0));
+		if (o.contains("ground_fill") && o["ground_fill"].is_boolean()) env->set_meta("ground_fill", o["ground_fill"].get<bool>());
 	}
 
 	if (a.contains("fog") && a["fog"].is_object() && env.is_valid()) {
 		const json &o = a["fog"];
 		double density;
 		bool on = o.value("enabled", json(true)).is_boolean() ? o.value("enabled", true) : true;
-		env->set_fog_enabled(on);
-		if (get_num(o, "density", density)) env->set_fog_density(std::clamp(density, 0.0, 1.0));
+		env->set_meta("user_fog", on); // off: the horizon haze comes back (blend_floor_into_sky)
+		if (on) {
+			bool was_user = env->has_meta("user_fog_density");
+			env->set_fog_enabled(true);
+			env->set_fog_mode(Environment::FOG_MODE_EXPONENTIAL);
+			env->set_fog_aerial_perspective(0.0);
+			env->set_fog_sky_affect(1.0);
+			if (!get_num(o, "density", density)) {
+				density = was_user ? (double)env->get_meta("user_fog_density") : 0.01;
+			}
+			env->set_fog_density(std::clamp(density, 0.0, 1.0));
+			env->set_meta("user_fog_density", env->get_fog_density());
+		}
 		Color c;
 		if (get_color(o, "color", c)) env->set_fog_light_color(c);
 	}
@@ -437,6 +451,7 @@ void WorldTools::blend_floor_into_sky() {
 		}
 	}
 	if (!mi) {
+		update_ground_fill();
 		return;
 	}
 	Ref<Material> mat = mi->get_material_override();
@@ -451,6 +466,7 @@ void WorldTools::blend_floor_into_sky() {
 		if (m.is_valid()) {
 			m->set_distance_fade(BaseMaterial3D::DISTANCE_FADE_DISABLED);
 		}
+		update_ground_fill();
 		return;
 	}
 	double size = pm->get_size().x;
@@ -488,27 +504,65 @@ void WorldTools::blend_floor_into_sky() {
 		ring->set_mesh(st->commit());
 		ring->set_meta("built_for", size);
 	}
+	ring->set_material_override(mat);
 	if (m.is_valid()) {
-		// Its own copy of the floor material (sharing textures), faded out with distance: fully there
-		// near the user, gone well before the ring's edge (min > max fades out). The floor itself
-		// stays opaque.
 		m->set_distance_fade(BaseMaterial3D::DISTANCE_FADE_DISABLED);
-		Ref<StandardMaterial3D> rm = m->duplicate(false);
-		rm->set_distance_fade(BaseMaterial3D::DISTANCE_FADE_PIXEL_ALPHA);
-		rm->set_distance_fade_min_distance(outer * 0.8);
-		rm->set_distance_fade_max_distance(outer * 0.25);
-		ring->set_material_override(rm);
-	} else {
-		ring->set_material_override(mat);
 	}
-	// What shows through where the ground fades out: the horizon haze of a gradient sky.
+	// Far away the ground takes the colour of the sky behind it (depth fog with full aerial
+	// perspective samples the sky, photo skies included), so the ring's edge and the floor's
+	// texture both melt into the horizon. Nothing near the user is touched. Fog the user asked
+	// for (set_environment fog) replaces this haze.
 	WorldEnvironment *we = Object::cast_to<WorldEnvironment>(scenery_node("WorldEnvironment", nullptr));
 	Ref<Environment> env = we ? we->get_environment() : Ref<Environment>();
+	if (env.is_valid() && !(env->has_meta("user_fog") && (bool)env->get_meta("user_fog"))) {
+		env->set_fog_enabled(true);
+		env->set_fog_mode(Environment::FOG_MODE_DEPTH);
+		env->set_fog_density(1.0);
+		env->set_fog_depth_begin(outer * 0.15);
+		env->set_fog_depth_end(outer * 0.85);
+		env->set_fog_depth_curve(1.0);
+		env->set_fog_aerial_perspective(1.0);
+		env->set_fog_sky_affect(0.0);
+	}
 	if (env.is_valid() && env->get_sky().is_valid()) {
 		if (ProceduralSkyMaterial *psky = Object::cast_to<ProceduralSkyMaterial>(env->get_sky()->get_material().ptr())) {
 			psky->set_ground_horizon_color(psky->get_sky_horizon_color());
 		}
 	}
+	update_ground_fill();
+}
+
+void WorldTools::update_ground_fill() {
+	// A low sun barely lights flat ground (energy 0.7 at 8 degrees gives 0.1), and a dark sunset sky
+	// adds little ambient, so the ground went black at sunset. A shadowless light from straight above
+	// tops the ground's light up to a minimum, in every renderer and with or without GI.
+	WorldEnvironment *we = Object::cast_to<WorldEnvironment>(scenery_node("WorldEnvironment", nullptr));
+	if (!we) {
+		return;
+	}
+	DirectionalLight3D *fill = Object::cast_to<DirectionalLight3D>(we->get_node_or_null(NodePath("GroundFill")));
+	if (!fill) {
+		fill = memnew(DirectionalLight3D);
+		fill->set_name("GroundFill");
+		fill->set_shadow(false);
+		fill->set_sky_mode(DirectionalLight3D::SKY_MODE_LIGHT_ONLY);
+		fill->set_rotation_degrees(Vector3(-90, 0, 0));
+		we->add_child(fill);
+	}
+	Ref<Environment> env = we->get_environment();
+	bool wanted = env.is_null() || !env->has_meta("ground_fill") || (bool)env->get_meta("ground_fill");
+	DirectionalLight3D *sun = Object::cast_to<DirectionalLight3D>(scenery_node("DirectionalLight3D", "Sun"));
+	double elevation = sun ? -sun->get_rotation_degrees().x : 45.0;
+	double sun_e = sun && sun->is_visible() ? (double)sun->get_param(Light3D::PARAM_ENERGY) : 0.0;
+	double on_ground = sun_e * std::max(0.0, std::sin(elevation * Math_PI / 180.0));
+	bool daylight = sun && sun->is_visible() && elevation > -4.0 && sun_e > 0.2;
+	double target = daylight ? 0.5 : 0.12;
+	double e = wanted ? std::clamp(target - on_ground, 0.0, target) : 0.0;
+	fill->set_param(Light3D::PARAM_ENERGY, e);
+	fill->set_visible(e > 0.001);
+	// Skylight colour: warm when the sun is low, cool at night.
+	double golden = 1.0 - std::clamp(elevation / 25.0, 0.0, 1.0);
+	fill->set_color(daylight ? mix(Color(0.85, 0.9, 1.0), Color(1.0, 0.8, 0.65), golden) : Color(0.45, 0.55, 0.85));
 }
 
 ToolResult WorldTools::apply_ground_textures(const String &p_dir, const json &a) {

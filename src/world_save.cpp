@@ -336,6 +336,7 @@ uint64_t WorldTools::world_signature() const {
 	for (unsigned char c : notes) {
 		mix(c);
 	}
+	mix(change_count);
 	return h;
 }
 
@@ -747,6 +748,28 @@ ToolResult WorldTools::world_notes(const json &a) {
 	}
 	notes = next;
 	return { { { "saved_with_world", true }, { "characters", notes.size() }, { "notes", notes } }, false };
+}
+
+} // namespace wordspace
+
+namespace wordspace {
+
+bool WorldTools::is_read_only_tool(const std::string &p_name) {
+	static const char *names[] = { "get_scene_tree", "inspect", "query_region", "get_class_info", "capture_view", "get_events",
+		"search_models", "list_worlds", "list_objects", "list_behaviors", "get_errors", "get_performance", "get_user_pose",
+		"list_prefabs", "check_script", "save_world", "save_prefab", "get_measurements" };
+	for (const char *n : names) {
+		if (p_name == n) {
+			return true;
+		}
+	}
+	return p_name.rfind("test_", 0) == 0;
+}
+
+void WorldTools::note_tool_call(const std::string &p_name) {
+	if (!is_read_only_tool(p_name)) {
+		change_count++;
+	}
 }
 
 } // namespace wordspace

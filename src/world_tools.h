@@ -65,6 +65,11 @@ public:
 	static bool handles(const std::string &p_name);
 	ToolResult call(const std::string &p_name, const nlohmann::json &p_args);
 
+	// After any tool call that may change the world: autosave then sees changes its fingerprint
+	// can't (sky, sun colour, materials, ...).
+	void note_tool_call(const std::string &p_name);
+	static bool is_read_only_tool(const std::string &p_name);
+
 	// Every frame: finishes screenshots, tracks what the user looks and points at.
 	void process(double p_delta);
 
@@ -152,6 +157,8 @@ private:
 	godot::Node *scenery_node(const char *p_class, const char *p_name) const;
 	// Fades the floor's edge into the sky and matches a gradient sky's ground to the floor.
 	void blend_floor_into_sky();
+	// Tops up light on the ground with a shadowless fill from above when the sun is low (WorldEnvironment/GroundFill).
+	void update_ground_fill();
 	// Copies a saved sky or sun onto the live one (other code holds pointers to those).
 	void copy_scenery_into(godot::Node *p_saved, godot::Node *p_live) const;
 	ToolResult import_library_model(const nlohmann::json &a);
@@ -181,6 +188,7 @@ private:
 	bool saving_enabled = true;
 	double autosave_timer = 0.0;
 	uint64_t saved_signature = 0;
+	uint64_t change_count = 0; // tool calls that may have changed the world, part of world_signature()
 
 	ToolResult defer_download(const std::string &p_url, PendingImport::Kind p_kind, const nlohmann::json &a);
 	uint64_t next_token = 1;

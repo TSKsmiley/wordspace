@@ -206,10 +206,14 @@ check "evening: warm low sun" set_environment '{"time_of_day":17.5}' \
 	'.isError == false and .value.sun.elevation < 15 and (.value.sun.color | test("^#ff"))'
 check "sunset keeps the ground lit" set_environment '{"time_of_day":18}' '.isError == false and .value.ambient.energy >= 0.6'
 check "sunset sun still bright enough" inspect '{"path":"Sun","properties":["light_energy"]}' '.value.properties.light_energy >= 0.35'
+check "low sun: ground fill light tops the ground up" set_environment '{"sun":{"elevation":8,"energy":0.7}}' '.isError == false'
+check "ground fill is on" inspect '{"path":"WorldEnvironment/GroundFill","properties":["light_energy","visible"]}' '.value.properties.light_energy > 0.3'
+check "distant ground fades into the sky (horizon haze)" set_environment '{}' '.value.fog.horizon_haze == true and .value.fog.enabled == false'
 check "floor runs on to the horizon" inspect '{"path":"floor/Horizon"}' '.isError == false and .value.world_bounds.size[0] >= 1000'
 check "night: dark sky" set_environment '{"time_of_day":23}' '.isError == false and .value.ambient.energy < 0.3'
 check "noon with fog, sun and floor tweaks" set_environment '{"time_of_day":12,"fog":{"density":0.02,"color":"#c0d0e0"},"sun":{"azimuth":90,"elevation":40,"color":"#fff0d0"},"floor":{"color":"#406030","size":60}}' \
 	'.isError == false and .value.fog.enabled == true and .value.sun.azimuth == 90 and .value.sun.elevation == 40 and .value.floor.size == 60 and .value.floor.color == "#406030"'
+check "fog off brings the horizon haze back" set_environment '{"fog":{"enabled":false}}' '.value.fog.enabled == false and .value.fog.horizon_haze == true'
 check "gradient sky colours" set_environment '{"sky":{"top_color":"#102040","horizon_color":"#ff9050"}}' '.value.sky.top_color == "#102040"'
 if [ -n "$MOCK" ]; then
 	check "search skies" search_models '{"query":"sunset","kind":"sky"}' '.value.results[0].library_id == "test_sunset" and (.value.use_with | test("sky"))'
@@ -258,7 +262,11 @@ sleep 1
 check "restored the last session on launch" list_worlds '{}' '.value.current_world == "Living Room"'
 check "restored objects, minus the one deleted before quitting" list_objects '{}' '[.value[].id] | (index("lamp") != null and index("crate") == null)'
 check "restored notes" world_notes '{}' '.value.notes | test("reading lamp")'
+check "an environment-only change after a restore" set_environment '{"sky":{"top_color":"#123456"}}' '.isError == false'
 check "restored behaviors" list_behaviors '{}' '[.. | strings] | index("behaviors/spin.gd") != null'
+stop_app
+start_app
+check "environment-only change was saved on quit" set_environment '{}' '.value.sky.top_color == "#123456"'
 stop_app
 start_app --fresh
 check "--fresh starts empty" list_objects '{}' '.value | length == 0'

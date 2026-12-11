@@ -625,6 +625,7 @@ void Wordspace::_process(double p_delta) {
 	}
 	mcp.drain([this](const std::string &name, const json &args) {
 		ToolResult r = behaviors.run_tool(name, args, [&]() { return handle_tool(name, args); });
+		world_tools.note_tool_call(name); // before the result, so save_world/load_world set the saved state after it
 		if (!r.is_error) {
 			tutorial.on_tool(name); // the tutorial ticks steps off by the tools Claude used
 		}
