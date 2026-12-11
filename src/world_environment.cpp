@@ -360,7 +360,8 @@ ToolResult WorldTools::set_environment(const json &a) {
 			}
 			if (cs) {
 				Ref<BoxShape3D> bs = cs->get_shape();
-				if (bs.is_valid()) bs->set_size(Vector3(size, 0.1, size));
+				if (bs.is_valid()) bs->set_size(Vector3(size, 2.0, size)); // thick, so fast bodies can't tunnel through
+				cs->set_position(Vector3(0, -1.0, 0));
 			}
 		}
 		if (mi && o.contains("material")) {

@@ -557,9 +557,10 @@ void Wordspace::build_world() {
 	CollisionShape3D *floor_shape = memnew(CollisionShape3D);
 	Ref<BoxShape3D> fs;
 	fs.instantiate();
-	fs->set_size(Vector3(20, 0.1, 20));
+	// 2 m thick: a thin floor lets fast physics bodies (a car) tunnel through it.
+	fs->set_size(Vector3(20, 2.0, 20));
 	floor_shape->set_shape(fs);
-	floor_shape->set_position(Vector3(0, -0.05, 0));
+	floor_shape->set_position(Vector3(0, -1.0, 0));
 	floor->add_child(floor_shape);
 	add_child(floor);
 
