@@ -593,7 +593,9 @@ void fragment() {
 	// A photo sky's own ground takes over soon after the floor's edge (a wide, soft blend reads as
 	// one landscape; a narrow one as a seam). A gradient sky's horizon colour only far away.
 	rm->set_shader_parameter("blend_start", half);
-	rm->set_shader_parameter("blend_end", panorama ? std::max(40.0, half * 2.5) : std::max(150.0, half * 4.0));
+	// A textured floor hands over sooner: its far texture shimmers and never matches the photo's ground.
+	bool textured = m.is_valid() && m->get_texture(BaseMaterial3D::TEXTURE_ALBEDO).is_valid();
+	rm->set_shader_parameter("blend_end", panorama ? std::max(textured ? 25.0 : 40.0, half * (textured ? 1.8 : 2.5)) : std::max(150.0, half * 4.0));
 	rm->set_shader_parameter("sky_energy", sky_energy);
 	update_ground_fill();
 }
