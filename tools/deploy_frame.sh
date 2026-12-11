@@ -10,6 +10,8 @@ HOST="${1:-frame}"
 # The game
 ssh "$HOST" 'mkdir -p ~/wordspace ~/.local/share/godot/app_userdata/Wordspace/models ~/.local/share/wordspace-piper'
 rsync -avL --progress build-frame/ "$HOST":~/wordspace/
+# The launcher Steam's non-Steam game entry runs (logs go to ~/wordspace/logs/)
+rsync -av tools/frame_launch.sh "$HOST":~/wordspace/launch.sh
 
 # Speech model: base.en runs well on the headset's CPU (small.en too, if present, but slower)
 rsync -avL --progress game/models/ggml-base.en.bin "$HOST":.local/share/godot/app_userdata/Wordspace/models/
