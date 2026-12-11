@@ -1,7 +1,9 @@
 // Grabbing objects by hand: hold grip with a hand touching an object (within 8 cm),
-// or pointing at one, and it follows the hand until grip is let go. Only top-level
-// objects under Objects move; prefab controls (sliders, levers, buttons) keep their
-// own grip handling, and an object with metadata grabbable = false stays put.
+// or pointing at one, and it follows the hand until grip is let go. Top-level objects
+// under Objects move, and so do loose physics pieces inside them (a RigidBody3D part of
+// a block tower is taken on its own, not the whole tower). Grabbing what the other hand
+// holds passes it over. Prefab controls (sliders, levers, buttons) keep their own grip
+// handling, and an object with metadata grabbable = false stays put.
 // RigidBody3D objects are frozen while held and thrown with the hand's speed.
 // Each grab is one undo step, and grab/release go to the event log for Claude.
 #include "behavior_host.h"
@@ -70,18 +72,40 @@ Node3D *WorldTools::grab_target(int p_hand, const Transform3D &p_hand_t, std::st
 	}
 	auto grabbable = [&](Node *n) -> Node3D * {
 		Node3D *o = Object::cast_to<Node3D>(n);
-		if (!o || o->get_parent() != s.objects || o->is_class("Prefab")) {
+		if (!o || o->is_class("Prefab")) {
 			return nullptr;
 		}
-		if (o->has_meta("grabbable") && !(bool)o->get_meta("grabbable")) {
+		bool top = o->get_parent() == s.objects;
+		bool piece = !top && Object::cast_to<RigidBody3D>(o) && s.objects->is_ancestor_of(o);
+		if (!top && !piece) {
 			return nullptr;
 		}
-		for (int h = 0; h < 2; h++) {
-			if (h != p_hand && held[h].object == o->get_instance_id()) {
-				return nullptr; // the other hand has it
+		for (Node *a = o; a && a != s.objects; a = a->get_parent()) {
+			if (a->has_meta("grabbable") && !(bool)a->get_meta("grabbable")) {
+				return nullptr;
+			}
+			if (a != o && a->is_class("Prefab")) {
+				return nullptr;
 			}
 		}
-		return o;
+		return o; // may be held by the other hand: grabbing it passes it over
+	};
+	// The loose physics pieces inside a top-level object (bodies that aren't the object itself).
+	auto pieces_of = [&](Node3D *p_top, std::vector<Node3D *> &r_out) {
+		std::vector<Node *> stack = { p_top };
+		while (!stack.empty() && r_out.size() < 512) {
+			Node *n = stack.back();
+			stack.pop_back();
+			for (int i = 0; i < n->get_child_count(); i++) {
+				Node *c = n->get_child(i);
+				if (Object::cast_to<RigidBody3D>(c)) {
+					if (Node3D *g = grabbable(c)) {
+						r_out.push_back(g);
+					}
+				}
+				stack.push_back(c);
+			}
+		}
 	};
 	BehaviorHost *bh = BehaviorHost::get_singleton();
 	bool xr = bh && bh->is_xr();
@@ -90,10 +114,21 @@ Node3D *WorldTools::grab_target(int p_hand, const Transform3D &p_hand_t, std::st
 		Vector3 hp = p_hand_t.origin;
 		Node3D *best = nullptr;
 		double best_d = 0.08;
+		std::vector<Node3D *> cands;
 		for (int i = 0; i < s.objects->get_child_count(); i++) {
-			Node3D *o = grabbable(s.objects->get_child(i));
+			Node3D *top = grabbable(s.objects->get_child(i));
+			if (!top) {
+				continue;
+			}
+			size_t before = cands.size();
+			pieces_of(top, cands);
+			if (cands.size() == before) {
+				cands.push_back(top); // no loose pieces: the whole object
+			}
+		}
+		for (Node3D *o : cands) {
 			AABB b;
-			if (o && world_aabb(o, b)) {
+			if (world_aabb(o, b)) {
 				double d = (hp.clamp(b.position, b.position + b.size) - hp).length();
 				if (d <= best_d) {
 					best_d = d;
@@ -115,21 +150,39 @@ Node3D *WorldTools::grab_target(int p_hand, const Transform3D &p_hand_t, std::st
 	Dictionary hit = raycast(p_hand_t);
 	if (!hit.is_empty()) {
 		Node *n = Object::cast_to<Node>((Object *)hit["collider"]);
+		Node *piece = nullptr;
 		for (; n && n->get_parent() != s.objects; n = n->get_parent()) {
+			if (!piece && Object::cast_to<RigidBody3D>(n)) {
+				piece = n; // the loose physics piece that was hit, not the whole object
+			}
 		}
-		if (Node3D *g = n ? grabbable(n) : nullptr) {
+		Node3D *g = piece ? grabbable(piece) : nullptr;
+		if (!g && n) {
+			g = grabbable(n);
+		}
+		if (g) {
 			best = g;
 			best_t = (Vector3(hit["position"]) - o).length();
 		}
 	}
 	for (int i = 0; i < s.objects->get_child_count(); i++) {
-		Node3D *c = grabbable(s.objects->get_child(i));
-		AABB b;
-		if (c && c != best && world_aabb(c, b)) {
-			double t = ray_aabb(o, d, b);
-			if (t >= 0.0 && t < best_t) {
-				best_t = t;
-				best = c;
+		Node3D *top = grabbable(s.objects->get_child(i));
+		if (!top) {
+			continue;
+		}
+		std::vector<Node3D *> cands;
+		pieces_of(top, cands);
+		if (cands.empty()) {
+			cands.push_back(top); // no loose pieces: the whole object
+		}
+		for (Node3D *c : cands) {
+			AABB b;
+			if (c != best && !(best && c->is_ancestor_of(best)) && world_aabb(c, b)) {
+				double t = ray_aabb(o, d, b);
+				if (t >= 0.0 && t < best_t - 0.01) {
+					best_t = t;
+					best = c;
+				}
 			}
 		}
 	}
@@ -188,7 +241,7 @@ void WorldTools::grab_tick(double p_delta) {
 		Transform3D ht = grab_hand_transform(hand);
 		if (h.object) {
 			Node3D *o = Object::cast_to<Node3D>(ObjectDB::get_instance(h.object));
-			if (!o || !o->is_inside_tree() || o->get_parent() != s.objects) {
+			if (!o || !o->is_inside_tree() || !s.objects->is_ancestor_of(o)) {
 				if (h.turn >= 0 && bh->open_turn() == h.turn) {
 					bh->end_turn();
 				}
@@ -213,6 +266,16 @@ void WorldTools::grab_tick(double p_delta) {
 		std::string how;
 		Node3D *o = grab_target(hand, ht, how);
 		if (!o) {
+			continue;
+		}
+		Held &other = held[1 - hand];
+		if (other.object == o->get_instance_id()) {
+			// Passed from the other hand: take over its grab (same undo step, still frozen).
+			h = other;
+			other = Held();
+			h.offset = ht.affine_inverse() * o->get_global_transform();
+			h.how = how;
+			log("pass", { { "to", to_std(hn) }, { "object", to_std(o->get_name()) } });
 			continue;
 		}
 		if (!bh->turn_in_progress()) {

@@ -468,6 +468,27 @@ func _tick(delta):
     tool("test_input", button="grip", hand="right", down=False)
     check(abs(obj(gid)["position"][0]) < 0.01, "grabbable = false pins an object", obj(gid))
     tool("test_look", position=[0, 1.6, 0], target=[0, 1.6, -3])
+    tool("delete_object", id=gid)
+
+    # a loose physics piece inside an object is grabbed on its own
+    box = lambda n, x: {"type": "RigidBody3D", "name": n, "position": [x, 0, 0], "properties": {"freeze": True},
+                        "children": [{"type": "MeshInstance3D", "properties": {"mesh": {"type": "BoxMesh", "size": [0.3, 0.3, 0.3]}}, "collision": "convex"}]}
+    tool("test_begin_turn", label="a tower")
+    t, err = tool("create_node", node={"type": "Node3D", "name": "tower", "position": [0, 1.6, -3], "children": [box("b1", 0), box("b2", 0.6)]})
+    tool("test_end_turn")
+    check(not err, "built a two-piece tower", t)
+    tool("test_input", button="grip", hand="right", down=True)
+    time.sleep(0.3)
+    tool("test_look", position=[0, 1.6, 0], target=[0, 2.6, -3])
+    time.sleep(0.4)
+    tool("test_input", button="grip", hand="right", down=False)
+    time.sleep(0.2)
+    gp = lambda path: tool("inspect", path=path)[0]["global_transform"]["origin"]
+    b1, b2, top = gp("tower/b1"), gp("tower/b2"), gp("tower")
+    check(b1[1] > 2.1 and abs(b2[1] - 1.6) < 0.01 and abs(top[1] - 1.6) < 0.01,
+          "grip takes the piece pointed at, not the whole tower", [b1, b2, top])
+    tool("test_input", button="grip", hand="right")
+    tool("test_look", position=[0, 1.6, 0], target=[0, 1.6, -3])
 
     # system prompt carries the API; CLAUDE.md no longer imports it
     check("@.wordspace/behavior_api.md" not in read("CLAUDE.md"), "CLAUDE.md no longer imports the API doc")
