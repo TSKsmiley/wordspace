@@ -94,7 +94,7 @@ json WorldTools::definitions() {
 						{ "rotation_degrees", vec_prop("Euler angles in degrees.") },
 						{ "scale", vec_prop("Scale.") },
 						{ "properties", { { "type", "object" }, { "description", "Any other properties: {name: value}. Vectors are [x,y,z], colours \"#rrggbb\" or names, resources {\"type\": \"BoxMesh\", \"size\": [1,1,1]}, e.g. mesh, material_override {\"type\": \"StandardMaterial3D\", \"albedo_color\": \"#ff8800\"}, shape {\"type\": \"SphereShape3D\", \"radius\": 0.5}, a ShaderMaterial {\"type\": \"ShaderMaterial\", \"shader\": {\"type\": \"Shader\", \"code\": \"shader_type spatial; ...\"}}, or custom geometry {\"type\": \"ArrayMesh\", \"surfaces\": [{\"vertices\": [[x,y,z],...], \"indices\": [...], \"normals\"?, \"uvs\"?, \"colors\"?, \"primitive\"?: \"triangles\", \"material\"?: {...}}]} with counter-clockwise front faces as in glTF." } } },
-						{ "collision", { { "type", "string" }, { "enum", json::array({ "convex", "trimesh" }) }, { "description", "MeshInstance3D only: add a static collider from the mesh so the user can point at it. trimesh is exact but static-only." } } },
+						{ "collision", { { "type", "string" }, { "enum", json::array({ "convex", "trimesh" }) }, { "description", "MeshInstance3D only: a static collider from the mesh so the user can point at it. For physics (things that collide, fall, can be pushed or thrown) use add_physics instead." } } },
 						{ "children", { { "type", "array" }, { "items", { { "type", "object" } } }, { "description", "Child node specs, same shape as this one." } } } } },
 		{ "required", json::array({ "type" }) },
 	};
@@ -195,6 +195,16 @@ json WorldTools::definitions() {
 					{ "description", "Your memory of this world, saved with it as CLAUDE.md and shown to you after it is loaded. Keep it short and current: what you built and the ids, what the behaviors do, the user's wishes and names for things, rules of the world, unfinished plans. No arguments reads the notes; text with mode \"append\" (default) adds a line, \"replace\" rewrites them." },
 					{ "inputSchema", obj_schema({ { "text", str_prop("Markdown to add, or the whole new notes for replace.") },
 														{ "mode", { { "type", "string" }, { "enum", json::array({ "append", "replace" }) } } } }) } },
+			{ { "name", "add_physics" },
+					{ "description", "Give an object physics the approved way: it becomes a body (static, rigid or kinematic) with colliders fitted to its meshes. Fitting runs off the main thread, so the headset doesn't stutter; prefer this to building CollisionShape3D or RigidBody3D nodes yourself. Use the simplest shape that works: box for most things, sphere or capsule for round things, convex for odd shapes, parts for shapes with holes or arms (chairs, tables, L shapes), exact only for big static scenery the user walks on or around. Run it again to change the body or shape." },
+					{ "inputSchema", obj_schema({ { "path", str_prop("Object id or path (the whole top-level object gets the physics).") },
+														{ "body", { { "type", "string" }, { "enum", json::array({ "static", "rigid", "kinematic", "none" }) }, { "description", "static (default): doesn't move, things hit it. rigid: falls, can be pushed and thrown. kinematic: moved by behaviors and pushes rigid things. none: remove physics." } } },
+														{ "shape", { { "type", "string" }, { "enum", json::array({ "box", "sphere", "capsule", "cylinder", "convex", "parts", "exact" }) }, { "description", "Default box. box/sphere/capsule/cylinder are fitted to the bounds (capsule and cylinder stand upright), convex is one hull around everything, parts one hull per mesh part, exact the real triangles (static only, slowest)." } } },
+														{ "mass", num_prop("Kilograms, rigid only. Default 1.") },
+														{ "friction", num_prop("0 (ice) to 1 (default).") },
+														{ "bounce", num_prop("0 (default) to 1 (super ball).") },
+														{ "detail", num_prop("Most points per hull for convex and parts, 8-200. Default 48.") } },
+										  json::array({ "path" })) } },
 			{ { "name", "get_events" },
 					{ "description", "What the user did recently: speech, what they looked at and pointed at (after a short dwell), button presses, grabs, and events that behaviors logged. Newest last." },
 					{ "inputSchema", obj_schema({ { "since_id", num_prop("Only events after this id (from an earlier call's last_id).") },
@@ -211,7 +221,8 @@ std::string WorldTools::instructions() {
 		   "the user said, looked at, pointed at and grabbed. You can build anything with create_node (any Godot node class, "
 		   "with meshes, materials, shaders, colliders, lights, particles and nested children), bring in any 3D model "
 		   "(glTF/GLB/OBJ from a URL, a file, or OBJ you write yourself) with import_model, and change anything with "
-		   "set_properties; get_class_info tells you what a class offers. The world is not made of blocks. For a real-world "
+		   "set_properties; get_class_info tells you what a class offers. For physics (colliding, falling, throwing) use add_physics "
+		   "rather than building bodies and collision shapes yourself. The world is not made of blocks. For a real-world "
 		   "thing (furniture, plants, rocks, vehicles, food, tools, props) first search_models and import_model the best match: "
 		   "it looks far better than anything built from primitives, and library models are already real size, so leave out "
 		   "fit_size unless the user asks for a size. Build with create_node for abstract or simple shapes, for things no model "
@@ -232,7 +243,7 @@ std::string WorldTools::instructions() {
 bool WorldTools::handles(const std::string &n) {
 	static const char *names[] = { "get_scene_tree", "inspect", "query_region", "get_class_info", "create_node",
 		"set_properties", "delete_node", "reparent_node", "capture_view", "get_events", "import_model", "search_models",
-		"save_world", "load_world", "new_world", "list_worlds", "set_environment", "world_notes" };
+		"save_world", "load_world", "new_world", "list_worlds", "set_environment", "world_notes", "add_physics" };
 	for (const char *x : names) {
 		if (n == x) {
 			return true;
@@ -282,6 +293,7 @@ ToolResult WorldTools::call(const std::string &n, const json &a) {
 	if (n == "list_worlds") return list_worlds(a);
 	if (n == "set_environment") return set_environment(a);
 	if (n == "world_notes") return world_notes(a);
+	if (n == "add_physics") return add_physics(a);
 	return err("unknown tool: " + n);
 }
 
@@ -1227,6 +1239,7 @@ void WorldTools::process(double p_delta) {
 		imports.erase(imports.begin() + i);
 	}
 
+	physics_tick();
 	autosave_tick(p_delta);
 
 	sample_timer += p_delta;

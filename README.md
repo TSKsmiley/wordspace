@@ -91,6 +91,7 @@ The world is not made of blocks: Claude can build with any Godot node and bring 
 | `query_region` | What is inside a sphere or box, nearest first. |
 | `get_class_info` | What any Godot class offers: properties, types, enums, subclasses. |
 | `create_node` | Create any node class with nested children and resources: meshes, materials, shaders, shapes, lights, particles, custom `ArrayMesh` geometry. |
+| `add_physics` | Make an object a static, rigid or kinematic body with colliders fitted to its meshes (box, sphere, capsule, cylinder, one convex hull, a hull per part, or exact triangles for static scenery). Fitting runs on a worker thread and hulls are cut to a few dozen points, so detailed objects don't stutter the headset. |
 | `set_properties` | Change any property of any node, including sub-resources (`"material_override:albedo_color"`). |
 | `delete_node`, `reparent_node` | Remove or regroup nodes. The user's rig can't be deleted. |
 | `import_model` | Load glTF/GLB (with textures and animations) or OBJ (with MTL) from a URL, a file, or text Claude writes. Scaled, placed on the surface and given colliders. Downloads are kept in the world folder's `models/`. |
@@ -106,6 +107,7 @@ Test them without a headset or Claude (needs `curl`, `jq`, and a display or `xvf
 
 ```bash
 tools/test_world_tools.sh /path/to/godot   # SKIP_NET=1 skips the model download
+tools/test_physics.sh /path/to/godot       # add_physics: bodies, shapes, falling
 ```
 
 ## Mixed reality: passthrough and a ruler for your real room

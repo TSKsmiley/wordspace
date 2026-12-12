@@ -16,6 +16,7 @@
 #include <godot_cpp/classes/sub_viewport.hpp>
 
 #include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <string>
@@ -191,6 +192,36 @@ private:
 	uint64_t saved_signature = 0;
 	godot::Ref<godot::Shader> ring_shader; // floor/Horizon: floor fading into the sky (world_environment.cpp)
 	uint64_t change_count = 0; // tool calls that may have changed the world, part of world_signature()
+
+	// Physics (world_physics.cpp): add_physics fits shapes on a worker thread and answers
+	// once they are added on the main thread.
+	struct PhysicsMesh {
+		godot::Transform3D xform; // mesh space -> body space
+		std::vector<godot::Vector3> vertices; // triangle list
+	};
+	struct PhysicsShapes {
+		struct Part {
+			std::string kind; // box, sphere, capsule, cylinder, convex, exact
+			godot::Vector3 center, size;
+			double radius = 0.0, height = 0.0;
+			std::vector<godot::Vector3> points; // hull points, or triangles for exact
+		};
+		std::vector<Part> parts;
+		std::string error, note;
+		double worker_ms = 0.0;
+	};
+	struct PhysicsJob {
+		uint64_t token = 0;
+		uint64_t object = 0; // instance id of the top-level object
+		nlohmann::json args;
+		std::future<PhysicsShapes> result;
+	};
+	std::vector<PhysicsJob> physics_jobs;
+	ToolResult add_physics(const nlohmann::json &a);
+	static PhysicsShapes fit_physics_shapes(std::vector<PhysicsMesh> p_meshes, std::string p_shape, int p_detail);
+	ToolResult finish_physics(PhysicsJob &p_job);
+	godot::Node3D *become_body(godot::Node3D *p_top, const godot::String &p_class);
+	void physics_tick();
 
 	ToolResult defer_download(const std::string &p_url, PendingImport::Kind p_kind, const nlohmann::json &a);
 	uint64_t next_token = 1;
