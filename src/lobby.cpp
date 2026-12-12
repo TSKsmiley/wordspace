@@ -23,6 +23,7 @@
 
 #include <cctype>
 #include <cmath>
+#include <cstdlib>
 #include <set>
 #include <sstream>
 #include <vector>
@@ -91,6 +92,15 @@ Label3D *add_label(Node3D *p_parent, const String &p_name, const String &p_text,
 	p_parent->add_child(l);
 	return l;
 }
+
+} // namespace
+
+bool api_key_in_use() {
+	const char *key = std::getenv("ANTHROPIC_API_KEY");
+	return key && *key;
+}
+
+namespace {
 
 std::vector<std::string> words_of(const std::string &p_text) {
 	std::vector<std::string> out;
@@ -628,6 +638,17 @@ void Lobby::build() {
 	Label3D *tag = add_label(root, "tagline", "Build worlds with your voice", 64, 0.0034, Vector3(0, 2.82, -4.4));
 	tag->set_modulate(Color(0.75, 0.7, 0.95));
 
+	// Claude Code bills ANTHROPIC_API_KEY instead of the Claude subscription when it is
+	// set, and the Claude session started by the app inherits this environment. Warn about it.
+	if (api_key_in_use()) {
+		Label3D *warn = add_label(root, "api_key_warning",
+				"Warning: ANTHROPIC_API_KEY is set. Claude will bill that API key, not your Claude subscription.",
+				44, 0.0034, Vector3(0, 2.5, -4.4));
+		warn->set_width(3.4 / 0.0034); // wrap at 3.4 m
+		warn->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+		warn->set_modulate(Color(1.6, 1.0, 0.35));
+	}
+
 	// The four choices in an arc, each card facing your eyes, with a pedestal button in front.
 	struct Opt {
 		const char *id;
@@ -927,7 +948,7 @@ json Lobby::state() const {
 				{ "subtitle", to_std(c->subtitle ? c->subtitle->get_text() : String()) } });
 	}
 	return { { "active", active() }, { "busy", busy }, { "fading", fade_dir != 0 }, { "can_continue", can_continue() },
-		{ "world", to_std(current_world) }, { "cards", cs },
+		{ "world", to_std(current_world) }, { "cards", cs }, { "api_key_warning", api_key_in_use() },
 		{ "world_visible", links.objects ? links.objects->is_visible() : true } };
 }
 

@@ -108,6 +108,10 @@ struct LobbyCommand {
 LobbyCommand parse_lobby_speech(const std::string &p_text, bool p_in_lobby);
 const char *choice_name(LobbyChoice p_choice);
 
+// True when ANTHROPIC_API_KEY is set, so the Claude Code session the app starts would
+// bill that key instead of the Claude subscription. The lobby shows a warning then.
+bool api_key_in_use();
+
 class Lobby {
 public:
 	struct Setup {
