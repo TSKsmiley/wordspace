@@ -31,8 +31,9 @@ public:
 	static const char *name(Level l);
 	static bool parse(const std::string &s, Level &out);
 
-private:
 	double target_fps() const;
+
+private:
 
 	godot::Viewport *viewport = nullptr;
 	godot::Environment *env = nullptr;
