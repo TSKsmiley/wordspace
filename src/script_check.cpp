@@ -145,7 +145,7 @@ std::string hint_for(const std::string &id) {
 		return " Use user_head() and user_hand(\"left\"/\"right\") for where the user is.";
 	}
 	if (id == "Thread" || id == "WorkerThreadPool" || id == "Semaphore") {
-		return " Behaviors run on the main thread; spread work over frames in _tick().";
+		return " Use run_in_background(work, done) for heavy work on a worker thread, or spread work over frames in _tick().";
 	}
 	return "";
 }

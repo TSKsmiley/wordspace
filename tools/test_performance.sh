@@ -116,5 +116,82 @@ check "resumed behavior ticks again" profile_performance '{"seconds":1}' "[$R.be
 check "bad arguments are clamped" profile_performance '{"seconds":999,"top":-5}' "$R.window_seconds == 30 and ($R.behaviors | length == 1)"
 check "undo covers pausing" undo '{}' '.isError == false'
 
+# Background work: run_in_background keeps heavy work off the main thread.
+check "a cube for background work" create_node '{"node":{"type":"MeshInstance3D","name":"worker_cube","position":[3,1,-2],"properties":{"mesh":{"type":"BoxMesh"}}}}' '.isError == false'
+cat >"$WORLD/behaviors/bg.gd" <<'EOF'
+extends Behavior
+
+var finished := 0
+var started := 0
+
+func heavy(n: int) -> int:
+	var t := Time.get_ticks_usec()
+	var x := 0
+	while Time.get_ticks_usec() - t < 20000:
+		x += n
+	return x
+
+func _ready():
+	run_in_background(func(): return 7, func(v): note("first result %d" % v))
+	run_in_background(func(): return heavy(1), func(): note("zero-arg done ran"))
+
+func _tick(delta):
+	if not background_busy():
+		started += 1
+		run_in_background(func(): return heavy(2), func(v): finished += 1; target.position.y = 1.0 + finished * 0.001)
+	if started == 3:
+		started += 1
+		var ids := []
+		for i in 5:
+			ids.append(run_in_background(func(): return heavy(3)))
+		note("ids %s" % str(ids))
+EOF
+check "background script passes the checker" check_script '{"script":"behaviors/bg.gd"}' '.isError == false and (tostring | test("error") | not)'
+BG=$(call attach_behavior '{"object_id":"worker_cube","script":"behaviors/bg.gd"}' | jq -r '.result.content[0].text' | jq -r '.behavior_id // empty')
+sleep 3
+check "done got the result" get_errors '{}' '(tostring | test("first result 7")) and (tostring | test("zero-arg done ran"))'
+check "fifth task refused" get_errors '{}' 'tostring | test("ids \\[[1-9][0-9]*, [1-9][0-9]*, [0-9]+, 0, 0\\]")'
+check "background time profiled apart from the main thread" profile_performance '{"seconds":2,"top":30}' "([$R.behaviors[] | select(.behavior_id == \"$BG\")][0] | .background_ms_per_s > 100 and .avg_ms < 2 and .background_tasks_finished > 5 and .enabled == true) and $R.background.ms_per_s > 100"
+check "done callbacks moved the cube" inspect '{"path":"worker_cube","properties":["position"]}' '[.. | objects | select(has("position")) | .position][0][1] > 1.001'
+cat >"$WORLD/behaviors/long.gd" <<'EOF'
+extends Behavior
+
+func _ready():
+	run_in_background(func():
+		var t := Time.get_ticks_usec()
+		while Time.get_ticks_usec() - t < 5000000 and not background_cancelled():
+			pass
+		return 0)
+EOF
+LONG=$(call attach_behavior '{"object_id":"worker_cube","script":"behaviors/long.gd"}' | jq -r '.result.content[0].text' | jq -r '.behavior_id // empty')
+sleep 0.5
+T0=$(date +%s.%N)
+check "detach during long work" detach_behavior "{\"behavior_id\":\"$LONG\"}" '.isError == false'
+check "  ...cancelled at once, app alive" get_events '{"limit":1}' '.isError == false'
+T1=$(date +%s.%N)
+if awk "BEGIN{exit !($T1 - $T0 < 2.0)}"; then PASS=$((PASS + 1)); echo "ok   cancel did not wait for the whole loop"; else FAIL=$((FAIL + 1)); echo "FAIL cancel took $(awk "BEGIN{print $T1 - $T0}") s"; fi
+# Hot reload while work runs.
+sed -i 's/heavy(2)/heavy(4)/' "$WORLD/behaviors/bg.gd"
+check "hot reload with work in flight" check_script '{"script":"behaviors/bg.gd"}' '.isError == false'
+sleep 1
+check "  ...still running after reload" list_behaviors '{}' "[.value.behaviors[] | select(.script == \"behaviors/bg.gd\") | .enabled] == [true]"
+cat >"$WORLD/behaviors/raw_thread.gd" <<'EOF'
+extends Behavior
+
+func _ready():
+	var t := Thread.new()
+EOF
+check "raw threads still refused, pointing to run_in_background" check_script '{"script":"behaviors/raw_thread.gd"}' 'tostring | test("run_in_background")'
+cat >"$WORLD/behaviors/bad_bg.gd" <<'EOF'
+extends Behavior
+
+func _ready():
+	run_in_background(func(): target.position.y = 5.0)
+EOF
+check "touching the world from work" attach_behavior '{"object_id":"worker_cube","script":"behaviors/bad_bg.gd"}' '.isError == false'
+sleep 1
+check "  ...is reported as an error in that script, app alive" get_errors '{}' '[.. | objects | select(.type? == "runtime_error" and .script? == "behaviors/bad_bg.gd")] | length >= 1'
+check "undo the background test" undo '{}' '.isError == false'
+
 echo "$PASS passed, $FAIL failed. Log: $OUT/godot.log"
 [ "$FAIL" = 0 ]

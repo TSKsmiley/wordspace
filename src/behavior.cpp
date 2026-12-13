@@ -12,6 +12,9 @@
 #include <godot_cpp/classes/standard_material3d.hpp>
 #include <godot_cpp/classes/timer.hpp>
 #include <godot_cpp/classes/torus_mesh.hpp>
+#include <godot_cpp/classes/time.hpp>
+#include <godot_cpp/classes/worker_thread_pool.hpp>
+#include <godot_cpp/variant/callable_method_pointer.hpp>
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -30,6 +33,9 @@ void Behavior::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("get_elapsed"), &Behavior::get_elapsed);
 	ClassDB::bind_method(D_METHOD("spawn_shape", "shape", "size", "color"), &Behavior::spawn_shape, DEFVAL(Vector3(0.3, 0.3, 0.3)), DEFVAL(Color(0.9, 0.9, 0.9)));
 	ClassDB::bind_method(D_METHOD("after", "seconds"), &Behavior::after);
+	ClassDB::bind_method(D_METHOD("run_in_background", "work", "done"), &Behavior::run_in_background, DEFVAL(Callable()));
+	ClassDB::bind_method(D_METHOD("background_busy"), &Behavior::background_busy);
+	ClassDB::bind_method(D_METHOD("background_cancelled"), &Behavior::background_cancelled);
 	ClassDB::bind_method(D_METHOD("user_head"), &Behavior::user_head);
 	ClassDB::bind_method(D_METHOD("user_hand", "side"), &Behavior::user_hand);
 	ClassDB::bind_method(D_METHOD("find_object", "id"), &Behavior::find_object);
@@ -71,6 +77,62 @@ void Behavior::_exit_tree() {
 	if (BehaviorHost *h = BehaviorHost::get_singleton()) {
 		h->unregister_behavior(this);
 	}
+}
+
+void BehaviorTask::run() {
+	uint64_t t0 = Time::get_singleton()->get_ticks_usec();
+	result = work.call();
+	usec = (double)(Time::get_singleton()->get_ticks_usec() - t0);
+	finished.store(true);
+}
+
+void Behavior::_notification(int p_what) {
+	if (p_what == NOTIFICATION_PREDELETE) {
+		// The work may be running this behavior's script code: it must end before the instance goes.
+		wait_for_tasks();
+	}
+}
+
+void Behavior::wait_for_tasks() {
+	if (tasks.empty()) {
+		return;
+	}
+	bg_cancelled.store(true);
+	BehaviorHost *h = BehaviorHost::get_singleton();
+	if (h) {
+		h->set_waiting_for(this, true); // a background loop that never ends shows up as a hang of this script
+	}
+	for (Ref<BehaviorTask> &t : tasks) {
+		if (t->pool_id >= 0) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(t->pool_id);
+		}
+	}
+	if (h) {
+		h->set_waiting_for(this, false);
+	}
+	tasks.clear();
+}
+
+int64_t Behavior::run_in_background(const Callable &p_work, const Callable &p_done) {
+	if (!p_work.is_valid()) {
+		UtilityFunctions::push_error("run_in_background: work is not a valid function");
+		return 0;
+	}
+	if ((int)tasks.size() >= MAX_BACKGROUND_TASKS) {
+		UtilityFunctions::push_error(vformat("run_in_background: this behavior already has %d tasks running; wait for one to finish (background_busy())", MAX_BACKGROUND_TASKS));
+		return 0;
+	}
+	bg_cancelled.store(false);
+	Ref<BehaviorTask> t;
+	t.instantiate();
+	t->work = p_work;
+	t->done = p_done;
+	t->id = ++task_counter;
+	tasks.push_back(t);
+	// Low priority: the engine's own threaded work (physics, rendering, loading) goes first.
+	t->pool_id = WorkerThreadPool::get_singleton()->add_task(callable_mp(t.ptr(), &BehaviorTask::run), false,
+			"behavior " + get_behavior_id());
+	return t->id;
 }
 
 void Behavior::set_enabled(bool p_enabled) {

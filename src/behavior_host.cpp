@@ -25,6 +25,7 @@
 #include <godot_cpp/classes/visual_instance3d.hpp>
 #include <godot_cpp/classes/world3d.hpp>
 #include <godot_cpp/classes/xr_controller3d.hpp>
+#include <godot_cpp/classes/worker_thread_pool.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/json.hpp>
 #include <godot_cpp/classes/os.hpp>
@@ -155,6 +156,41 @@ target object, at the object's origin, so anything you add as its child moves wi
   You may create nodes (`MeshInstance3D.new()`, `RigidBody3D.new()`, `Area3D.new()`, `OmniLight3D`
   ...) and add them as children of the behavior. Things you spawn as your own children vanish when
   the behavior is detached, which is usually what you want.
+
+## Background work (worker threads)
+
+For heavy computation (generating meshes or terrain, pathfinding, simulating many things, sorting
+big arrays) don't block frames: run it on a worker thread and use the result on the main thread.
+
+- `run_in_background(work: Callable, done: Callable = Callable()) -> int`: `work()` runs on a worker
+  thread; its return value is passed to `done(result)`, which runs on the main thread in a later frame.
+  Returns a task id (0 if it could not start). At most 4 tasks per behavior at a time.
+- `background_busy() -> bool`: a task of this behavior is still running.
+- `background_cancelled() -> bool`: the behavior is being removed or reloaded. Long loops in `work`
+  must check it and return early (removal waits for the work to end).
+
+Rules for `work`: it must NOT touch nodes in the world (no `target`, `add_child`, positions, input,
+find_object, tweens, signals): copy what it needs into local variables first, compute data
+(numbers, arrays, PackedVector3Array, Dictionary, or a new ArrayMesh/SurfaceTool resource that isn't
+in the world yet) and return it. Apply the result in `done`. Don't write member variables from
+`work` that `_tick` reads at the same time; pass data in and out instead.
+
+```gdscript
+extends Behavior
+
+func _ready():
+	var seed_value := int(params.get("seed", 1))
+	run_in_background(func(): return build_terrain(seed_value), func(mesh): $Ground.mesh = mesh)
+
+func build_terrain(seed_value: int) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# ... thousands of vertices, checking background_cancelled() in long loops ...
+	return st.commit()
+```
+
+profile_performance shows each behavior's background time (`background_ms_per_s`) separately from
+its main-thread cost.
 
 ## Controller input
 
@@ -636,6 +672,8 @@ struct TickWindow {
 	double sum_usec = 0.0;
 	double max_usec = 0.0;
 	int ticks = 0;
+	double bg_usec = 0.0;
+	int bg_tasks = 0;
 };
 TickWindow tick_window(const Behavior *p_b, double p_now, double p_seconds) {
 	TickWindow w;
@@ -646,6 +684,8 @@ TickWindow tick_window(const Behavior *p_b, double p_now, double p_seconds) {
 			w.sum_usec += b.sum_usec;
 			w.max_usec = std::max(w.max_usec, b.max_usec);
 			w.ticks += b.ticks;
+			w.bg_usec += b.bg_usec;
+			w.bg_tasks += b.bg_tasks;
 		}
 	}
 	return w;
@@ -671,10 +711,15 @@ json BehaviorHost::tick_profile(double p_seconds) const {
 			{ "ticks", w.ticks },
 			{ "ms_per_s", round2(w.sum_usec / 1000.0 / std::min(p_seconds, std::max(1.0, uptime))) },
 		};
+		if (w.bg_tasks || !b->tasks.empty()) {
+			row["background_ms_per_s"] = round2(w.bg_usec / 1000.0 / std::min(p_seconds, std::max(1.0, uptime)));
+			row["background_tasks_finished"] = w.bg_tasks;
+			row["background_running"] = (int)b->tasks.size();
+		}
 		if (b->tick_method_state == 0) {
 			row["note"] = "no _tick(): its cost (signals, timers, tweens) is not timed per behavior";
 		}
-		rows.push_back({ w.sum_usec, row });
+		rows.push_back({ w.sum_usec + w.bg_usec * 0.25, row }); // background work weighs less: it doesn't hold up frames
 	}
 	std::stable_sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
 	json out = json::array();
@@ -717,6 +762,13 @@ void BehaviorHost::process(double p_delta) {
 			continue;
 		}
 		b->elapsed += p_delta;
+		if (!b->tasks.empty()) {
+			frame_tick_usec += finish_background_tasks(b);
+			b = Object::cast_to<Behavior>(ObjectDB::get_instance(oid)); // a done callback may have freed it
+			if (!b || !b->is_inside_tree() || !b->is_enabled()) {
+				continue;
+			}
+		}
 		if (b->tick_method_state < 0) {
 			b->tick_method_state = b->has_method("_tick") ? 1 : 0;
 		}
@@ -757,6 +809,86 @@ void BehaviorHost::process(double p_delta) {
 		}
 	}
 	last_frame_tick_usec = frame_tick_usec;
+}
+
+double BehaviorHost::finish_background_tasks(Behavior *p_b) {
+	uint64_t oid = p_b->get_instance_id();
+	std::vector<Ref<BehaviorTask>> finished;
+	for (size_t i = 0; i < p_b->tasks.size();) {
+		Ref<BehaviorTask> t = p_b->tasks[i];
+		if (t->finished.load()) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(t->pool_id); // returns at once; frees the pool's slot
+			finished.push_back(t);
+			p_b->tasks.erase(p_b->tasks.begin() + i);
+		} else {
+			i++;
+		}
+	}
+	if (finished.empty()) {
+		return 0.0;
+	}
+	Behavior::PerfBucket &bk = p_b->bucket(uptime);
+	for (const Ref<BehaviorTask> &t : finished) {
+		bk.bg_usec += t->usec;
+		bk.bg_tasks++;
+	}
+	std::string script = to_std(p_b->get_script_path());
+	double spent = 0.0;
+	for (const Ref<BehaviorTask> &t : finished) {
+		if (!t->done.is_valid()) {
+			continue;
+		}
+		if (!ObjectDB::get_instance(oid)) {
+			break;
+		}
+		{
+			std::lock_guard<std::mutex> lock(ticking_mutex);
+			ticking_script = script;
+		}
+		uint64_t t0 = now_usec();
+		ticking_since_usec = t0;
+		if (t->done.get_argument_count() == 0) {
+			t->done.call();
+		} else {
+			t->done.call(t->result);
+		}
+		ticking_since_usec = 0;
+		spent += (double)(now_usec() - t0);
+	}
+	if (Behavior *b = Object::cast_to<Behavior>(ObjectDB::get_instance(oid))) {
+		b->bucket(uptime).sum_usec += spent; // main-thread cost of this behavior, with its _tick
+	}
+	return spent;
+}
+
+void BehaviorHost::set_waiting_for(Behavior *p_b, bool p_on) {
+	std::lock_guard<std::mutex> lock(ticking_mutex);
+	if (p_on) {
+		waiting_stack.push_back({ ticking_script, ticking_since_usec.load() });
+		ticking_script = to_std(p_b->get_script_path());
+		ticking_since_usec = now_usec();
+	} else if (!waiting_stack.empty()) {
+		ticking_script = waiting_stack.back().first;
+		ticking_since_usec = waiting_stack.back().second;
+		waiting_stack.pop_back();
+	}
+}
+
+json BehaviorHost::background_profile(double p_seconds) const {
+	double usec = 0.0;
+	int done = 0, running = 0;
+	int64_t first = (int64_t)std::floor(uptime - p_seconds);
+	for (Behavior *b : behaviors()) {
+		running += (int)b->tasks.size();
+		for (const Behavior::PerfBucket &k : b->perf_buckets) {
+			if (k.sec >= first && k.sec <= (int64_t)uptime) {
+				usec += k.bg_usec;
+				done += k.bg_tasks;
+			}
+		}
+	}
+	return { { "ms_per_s", std::round(usec / 1000.0 / std::min(p_seconds, std::max(1.0, uptime)) * 100.0) / 100.0 },
+		{ "tasks_finished", done }, { "running", running } };
 }
 
 void BehaviorHost::collect_runtime_errors() {

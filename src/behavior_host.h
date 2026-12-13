@@ -147,6 +147,11 @@ public:
 	void rumble(const String &p_hand, double p_strength, double p_seconds);
 	void log_event(const String &p_type, const Dictionary &p_data);
 
+	// A behavior is waiting for its background tasks to end (before it is freed).
+	void set_waiting_for(Behavior *p_b, bool p_on);
+	// Totals of background work for profile_performance: {ms_per_s, tasks_finished, running}.
+	nlohmann::json background_profile(double p_seconds) const;
+
 	// Profiling (perf_monitor.h). Time all behaviors' _tick() took in the last frame.
 	double last_frame_tick_usec = 0.0;
 	double now() const { return uptime; }
@@ -196,6 +201,7 @@ private:
 	void scan_files(bool p_force);
 	void hot_reload(const std::string &p_rel);
 	void collect_runtime_errors();
+	double finish_background_tasks(Behavior *p_b); // returns main-thread usec spent in done callbacks
 	void disable(Behavior *p_b, const std::string &p_reason);
 	void push_event(nlohmann::json p_event);
 	nlohmann::json describe(Behavior *p_b) const;
@@ -295,6 +301,7 @@ private:
 	std::atomic<uint64_t> ticking_since_usec{ 0 };
 	std::mutex ticking_mutex;
 	std::string ticking_script;
+	std::vector<std::pair<std::string, uint64_t>> waiting_stack; // set_waiting_for
 };
 
 } // namespace godot
