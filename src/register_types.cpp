@@ -15,6 +15,7 @@ void initialize_wordspace_module(ModuleInitializationLevel p_level) {
 	if (p_level != MODULE_INITIALIZATION_LEVEL_SCENE) {
 		return;
 	}
+	GDREGISTER_INTERNAL_CLASS(BehaviorTask);
 	GDREGISTER_CLASS(Behavior);
 	GDREGISTER_CLASS(BehaviorErrorLogger);
 	GDREGISTER_CLASS(Prefab);

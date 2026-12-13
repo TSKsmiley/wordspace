@@ -248,7 +248,8 @@ std::string PerfMonitor::instructions() {
 		   "only fps). Read `bottleneck` and `hints`, then the costliest behaviors and objects. Confirm a suspect before "
 		   "changing it: pause a behavior with set_behavior_enabled or hide an object (set_properties visible=false), "
 		   "profile_performance fresh=true, compare, then restore it. Fix the cause: make a slow _tick cheaper (no "
-		   "per-frame searches, allocations or spawning; cache nodes; do work every few frames or on signals), free what "
+		   "per-frame searches, allocations or spawning; cache nodes; do work every few frames or on signals; move heavy "
+		   "computation to a worker thread with run_in_background), free what "
 		   "a behavior spawns, replace heavy models (search_models for a lighter one, or a simpler mesh), use "
 		   "MultiMeshInstance3D for many copies, turn off shadows on extra lights, lower particle amounts, give moving "
 		   "bodies convex or primitive shapes, and lower set_graphics_quality last. Check the result with fresh=true and "
@@ -386,7 +387,19 @@ json PerfMonitor::report(double p_seconds, int p_top) const {
 				  "made) and engine work. app: Wordspace itself (voice, UI, tools). physics: physics steps incl. body signals. "
 				  "render: drawing on the CPU (includes waiting for the GPU when it is behind)." },
 	};
-	out["gpu_ms"] = gpu_n ? am(gpu, gpu_n) : json(nullptr);
+	if (s.behaviors) {
+		json bg = s.behaviors->background_profile(p_seconds);
+		bg["note"] = "behaviors' run_in_background work on worker threads, in ms of CPU per second; it holds up frames only when it "
+					 "saturates the CPU cores (see host)";
+		out["background"] = bg;
+		int cores = OS::get_singleton()->get_processor_count();
+		if (bg.value("ms_per_s", 0.0) > 1000.0 * std::max(1, cores - 2) * 0.6) {
+			hints.push_back(fmt("Background work uses %.0f ms of CPU per second across worker threads, near what the cores can give: "
+								"it competes with the frame. Do less of it or less often.",
+					bg.value("ms_per_s", 0.0)));
+		}
+	}
+		out["gpu_ms"] = gpu_n ? am(gpu, gpu_n) : json(nullptr);
 	if (!gpu_n) {
 		out["gpu_note"] = "GPU time is not measured with this renderer";
 	}
@@ -510,7 +523,8 @@ json PerfMonitor::report(double p_seconds, int p_top) const {
 			std::string script = b.value("script", "");
 			if (avg > BEHAVIOR_MS) {
 				hints.push_back("Behavior " + id + " (" + script + ") takes " + fmt("%.2f ms per frame on average", avg) +
-						": make its _tick cheaper (cache nodes, avoid per-frame searches/allocations, do heavy work every few frames).");
+						": make its _tick cheaper (cache nodes, avoid per-frame searches/allocations, do heavy work every few frames), "
+						"or move heavy computation to run_in_background(work, done).");
 			} else if (mx > budget * 0.5) {
 				hints.push_back("Behavior " + id + " (" + script + ") spikes to " + fmt("%.1f ms", mx) + " in one tick: look for occasional heavy work (spawning, loading, loops).");
 			}
