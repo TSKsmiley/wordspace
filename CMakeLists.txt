@@ -76,7 +76,8 @@ add_library(wordspace SHARED
     src/model_import.cpp
     src/room_tools.cpp
     src/lobby.cpp
-    src/tutorial.cpp)
+    src/tutorial.cpp
+    src/perf_monitor.cpp)
 
 target_link_libraries(wordspace PRIVATE godot-cpp httplib::httplib nlohmann_json::nlohmann_json whisper)
 

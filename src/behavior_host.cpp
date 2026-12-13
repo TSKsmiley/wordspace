@@ -102,6 +102,7 @@ int run_program(const std::vector<std::string> &args) {
 const std::set<std::string> &read_only_tools() {
 	static const std::set<std::string> s = {
 		"list_objects", "get_user_pose", "list_behaviors", "check_script", "get_errors", "list_prefabs", "save_prefab",
+		"get_performance", "profile_performance",
 		// scene-awareness tools from the world-tools branch
 		"get_scene_tree", "inspect", "query_region", "get_class_info", "capture_view", "get_events",
 	};
@@ -130,7 +131,9 @@ target object, at the object's origin, so anything you add as its child moves wi
 - `_ready()`: setup, runs when attached, after a hot reload and after undo.
 - `_tick(delta)`: per-frame logic. Do NOT define `_process` or `_physics_process`: the watchdog times
   `_tick` and switches off behaviors that take more than about 2 ms per frame for a while, take 50 ms
-  once, or raise 10 errors within 5 s.
+  once, or raise 10 errors within 5 s. Keep `_tick` cheap (the headset draws 90 frames a second): cache
+  nodes in `_ready`, don't search the tree, allocate or spawn every frame, and free what you spawn.
+  profile_performance shows what each behavior costs.
 - `_exit_tree()`: cleanup when detached.
 - Signals (`body_entered` on an Area3D you create, Timer timeouts, tweens) work as usual.
 
@@ -628,6 +631,72 @@ json BehaviorHost::describe(Behavior *p_b) const {
 	};
 }
 
+namespace {
+struct TickWindow {
+	double sum_usec = 0.0;
+	double max_usec = 0.0;
+	int ticks = 0;
+};
+TickWindow tick_window(const Behavior *p_b, double p_now, double p_seconds) {
+	TickWindow w;
+	int64_t now_sec = (int64_t)p_now;
+	int64_t first = (int64_t)std::floor(p_now - p_seconds);
+	for (const Behavior::PerfBucket &b : p_b->perf_buckets) {
+		if (b.sec >= first && b.sec <= now_sec && b.ticks > 0) {
+			w.sum_usec += b.sum_usec;
+			w.max_usec = std::max(w.max_usec, b.max_usec);
+			w.ticks += b.ticks;
+		}
+	}
+	return w;
+}
+double round2(double v) {
+	return std::round(v * 100.0) / 100.0;
+}
+} // namespace
+
+json BehaviorHost::tick_profile(double p_seconds) const {
+	p_seconds = std::clamp(p_seconds, 1.0, (double)Behavior::PERF_SECONDS - 2);
+	std::vector<std::pair<double, json>> rows;
+	for (Behavior *b : behaviors()) {
+		TickWindow w = tick_window(b, uptime, p_seconds);
+		json d = describe(b);
+		json row = {
+			{ "behavior_id", d["behavior_id"] },
+			{ "object_id", d["object_id"] },
+			{ "script", d["script"] },
+			{ "enabled", d["enabled"] },
+			{ "avg_ms", w.ticks ? round2(w.sum_usec / w.ticks / 1000.0) : 0.0 },
+			{ "max_ms", round2(w.max_usec / 1000.0) },
+			{ "ticks", w.ticks },
+			{ "ms_per_s", round2(w.sum_usec / 1000.0 / std::min(p_seconds, std::max(1.0, uptime))) },
+		};
+		if (b->tick_method_state == 0) {
+			row["note"] = "no _tick(): its cost (signals, timers, tweens) is not timed per behavior";
+		}
+		rows.push_back({ w.sum_usec, row });
+	}
+	std::stable_sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+	json out = json::array();
+	for (auto &r : rows) {
+		out.push_back(std::move(r.second));
+	}
+	return out;
+}
+
+double BehaviorHost::tick_ms_under(Node *p_node, double p_seconds) const {
+	double ms = 0.0;
+	for (Behavior *b : behaviors()) {
+		if (p_node == b || p_node->is_ancestor_of(b)) {
+			TickWindow w = tick_window(b, uptime, p_seconds);
+			if (w.ticks) {
+				ms += w.sum_usec / w.ticks / 1000.0;
+			}
+		}
+	}
+	return ms;
+}
+
 // ---------------------------------------------------------------------------
 // Per frame
 
@@ -640,6 +709,7 @@ void BehaviorHost::process(double p_delta) {
 	collect_runtime_errors();
 	scan_files(false);
 
+	double frame_tick_usec = 0.0;
 	for (Behavior *b0 : behaviors()) {
 		uint64_t oid = b0->get_instance_id();
 		Behavior *b = Object::cast_to<Behavior>(ObjectDB::get_instance(oid));
@@ -662,11 +732,13 @@ void BehaviorHost::process(double p_delta) {
 		b->call("_tick", p_delta);
 		uint64_t dt = now_usec() - t0;
 		ticking_since_usec = 0;
+		frame_tick_usec += dt;
 
 		b = Object::cast_to<Behavior>(ObjectDB::get_instance(oid)); // the tick may have freed it
 		if (!b) {
 			continue;
 		}
+		b->record_tick(uptime, (double)dt);
 		b->tick_count++;
 		b->avg_usec = b->tick_count == 1 ? (double)dt : b->avg_usec * 0.9 + dt * 0.1;
 		if (dt > spike_usec) {
@@ -684,6 +756,7 @@ void BehaviorHost::process(double p_delta) {
 			b->slow_frames = 0;
 		}
 	}
+	last_frame_tick_usec = frame_tick_usec;
 }
 
 void BehaviorHost::collect_runtime_errors() {
@@ -1440,6 +1513,8 @@ ToolResult BehaviorHost::run_tool(const std::string &p_name, const json &p_args,
 		r = tool_attach(p_args);
 	} else if (p_name == "detach_behavior") {
 		r = tool_detach(p_args);
+	} else if (p_name == "set_behavior_enabled") {
+		r = tool_set_enabled(p_args);
 	} else if (p_name == "list_behaviors") {
 		r = tool_list(p_args);
 	} else if (p_name == "check_script") {
@@ -1545,6 +1620,14 @@ json BehaviorHost::tool_definitions() const {
 					{ "inputSchema", { { "type", "object" },
 											 { "properties", { { "behavior_id", schema_string("Id from attach_behavior or list_behaviors.") } } },
 											 { "required", json::array({ "behavior_id" }) } } } },
+			{ { "name", "set_behavior_enabled" },
+					{ "description", "Pause (enabled=false) or resume a behavior without removing it. A paused behavior and everything "
+									 "under it stop processing (_tick, timers, particles). Also resumes one the watchdog switched off. "
+									 "Use it to test whether a behavior causes lag: pause it, profile_performance with fresh=true, compare." },
+					{ "inputSchema", { { "type", "object" },
+											 { "properties", { { "behavior_id", schema_string("Id from attach_behavior or list_behaviors.") },
+																	 { "enabled", { { "type", "boolean" } } } } },
+											 { "required", json::array({ "behavior_id", "enabled" }) } } } },
 			{ { "name", "list_behaviors" },
 					{ "description", "List attached behaviors (object, script, params, enabled, average tick time) and the behavior script files with their status." },
 					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
@@ -1596,7 +1679,7 @@ json BehaviorHost::tool_definitions() const {
 }
 
 bool BehaviorHost::handles(const std::string &p_name) const {
-	static const std::set<std::string> names = { "attach_behavior", "detach_behavior", "list_behaviors", "check_script", "get_errors", "undo",
+	static const std::set<std::string> names = { "attach_behavior", "detach_behavior", "set_behavior_enabled", "list_behaviors", "check_script", "get_errors", "undo",
 		"list_prefabs", "insert_prefab", "save_prefab" };
 	return names.count(p_name) > 0 || (test_tools && starts_with(p_name, "test_"));
 }
@@ -1681,6 +1764,17 @@ ToolResult BehaviorHost::tool_detach(const json &p_args) {
 	b->get_parent()->remove_child(b);
 	b->queue_free();
 	return { "detached", false };
+}
+
+ToolResult BehaviorHost::tool_set_enabled(const json &p_args) {
+	Behavior *b = find_behavior(to_godot(p_args.value("behavior_id", std::string())));
+	if (!b) {
+		return { "no behavior with that id (see list_behaviors)", true };
+	}
+	bool on = p_args.value("enabled", true);
+	b->slow_frames = 0;
+	b->set_enabled(on);
+	return { describe(b), false };
 }
 
 ToolResult BehaviorHost::tool_list(const json &p_args) {

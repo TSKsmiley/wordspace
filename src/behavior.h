@@ -66,6 +66,27 @@ public:
 	int slow_frames = 0; // consecutive ticks over budget
 	int tick_count = 0;
 	int tick_method_state = -1; // -1 unknown, 0 none, 1 has _tick
+	// Tick times per second of uptime, for profile_performance (perf_monitor.h): the last
+	// PERF_SECONDS seconds, indexed by second % PERF_SECONDS.
+	static constexpr int PERF_SECONDS = 32;
+	struct PerfBucket {
+		int64_t sec = -1;
+		double sum_usec = 0.0;
+		double max_usec = 0.0;
+		int ticks = 0;
+	};
+	PerfBucket perf_buckets[PERF_SECONDS];
+	void record_tick(double p_uptime, double p_usec) {
+		int64_t sec = (int64_t)p_uptime;
+		PerfBucket &b = perf_buckets[sec % PERF_SECONDS];
+		if (b.sec != sec) {
+			b = PerfBucket();
+			b.sec = sec;
+		}
+		b.sum_usec += p_usec;
+		b.max_usec = p_usec > b.max_usec ? p_usec : b.max_usec;
+		b.ticks++;
+	}
 
 protected:
 	static void _bind_methods();

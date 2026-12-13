@@ -147,6 +147,15 @@ public:
 	void rumble(const String &p_hand, double p_strength, double p_seconds);
 	void log_event(const String &p_type, const Dictionary &p_data);
 
+	// Profiling (perf_monitor.h). Time all behaviors' _tick() took in the last frame.
+	double last_frame_tick_usec = 0.0;
+	double now() const { return uptime; }
+	// Every attached behavior with its tick cost over the last p_seconds:
+	// [{behavior_id, object_id, script, enabled, avg_ms, max_ms, ticks, ms_per_s}], most expensive first.
+	nlohmann::json tick_profile(double p_seconds) const;
+	// Behaviors under p_node (for per-object costs): sum of their average tick ms over the window.
+	double tick_ms_under(Node *p_node, double p_seconds) const;
+
 	// Watchdog limits.
 	double budget_usec = 2000.0; // per behavior per frame
 	int slow_frames_limit = 45; // consecutive slow ticks before switching off
@@ -229,6 +238,7 @@ private:
 	nlohmann::json attach_script(Node3D *p_target, const std::string &p_rel, const Dictionary &p_params, bool &r_ok);
 	wordspace::ToolResult tool_attach(const nlohmann::json &p_args);
 	wordspace::ToolResult tool_detach(const nlohmann::json &p_args);
+	wordspace::ToolResult tool_set_enabled(const nlohmann::json &p_args);
 	wordspace::ToolResult tool_list(const nlohmann::json &p_args);
 	wordspace::ToolResult tool_check(const nlohmann::json &p_args);
 	wordspace::ToolResult tool_errors(const nlohmann::json &p_args);

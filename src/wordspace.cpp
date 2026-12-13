@@ -203,6 +203,18 @@ void Wordspace::_ready() {
 		ws.restore_last = !user_args.has("--fresh") && lobby_skipped(user_args);
 		world_tools.setup(ws);
 	}
+	{
+		wordspace::PerfMonitor::Setup ps;
+		ps.root = this;
+		ps.objects = objects_root;
+		ps.viewport = get_viewport();
+		ps.behaviors = &behaviors;
+		ps.mcp = &mcp;
+		ps.target_fps = [this]() { return graphics.target_fps(); };
+		ps.quality = [this]() { return std::string(wordspace::Graphics::name(graphics.level())); };
+		ps.xr = xr_active;
+		perf.setup(ps);
+	}
 	start_mcp();
 	start_claude();
 	setup_voice();
@@ -571,7 +583,7 @@ void Wordspace::build_world() {
 
 void Wordspace::start_mcp() {
 	mcp.set_tools(tool_definitions());
-	mcp.set_instructions(wordspace::WorldTools::instructions());
+	mcp.set_instructions(wordspace::WorldTools::instructions() + " " + wordspace::PerfMonitor::instructions());
 	if (!mcp.start("127.0.0.1", mcp_port)) {
 		set_status(vformat("MCP server could not open port %d", mcp_port));
 		UtilityFunctions::push_error(vformat("[wordspace] MCP server could not bind 127.0.0.1:%d", mcp_port));
@@ -663,6 +675,7 @@ void Wordspace::start_claude() {
 }
 
 void Wordspace::_process(double p_delta) {
+	perf.begin_frame();
 	uptime += p_delta;
 	if (!pending_say.is_empty() && uptime > 2.0) {
 		Transform3D t = camera->get_global_transform();
@@ -705,6 +718,7 @@ void Wordspace::_process(double p_delta) {
 	voice_menu.process(p_delta);
 	update_controller_models();
 	graphics.process(p_delta);
+	perf.end_frame();
 }
 
 void Wordspace::poll_claude() {
@@ -1309,7 +1323,8 @@ json Wordspace::tool_definitions() const {
 											 { "properties", { { "voice", { { "type", "string" }, { "description", "Voice name from list_voices, e.g. en_US-ryan-high." } } } } },
 											 { "required", json::array({ "voice" }) } } } },
 			{ { "name", "get_performance" },
-					{ "description", "Frame rate, target refresh rate, renderer, GPU and the current graphics quality." },
+					{ "description", "Quick look: frame rate, target refresh rate, renderer, GPU, graphics quality and the last 5 s of frame times. "
+									 "For lag, use profile_performance." },
 					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
 			{ { "name", "get_user_pose" },
 					{ "description", "Where the user's head and hands are right now." },
@@ -1322,6 +1337,9 @@ json Wordspace::tool_definitions() const {
 		tools.push_back(d);
 	}
 	for (const json &d : wordspace::RoomTools::definitions()) {
+		tools.push_back(d);
+	}
+	for (const json &d : wordspace::PerfMonitor::definitions()) {
 		tools.push_back(d);
 	}
 	return tools;
@@ -1499,7 +1517,9 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 		return { r, false };
 	}
 	if (p_name == "get_performance") {
-		return { graphics.status(), false };
+		json r = graphics.status();
+		r["last_5_seconds"] = perf.summary(5.0);
+		return { r, false };
 	}
 	if (p_name == "get_user_pose") {
 		auto pose = [](Node3D *n) {
@@ -1510,6 +1530,9 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 	}
 	if (wordspace::WorldTools::handles(p_name)) {
 		return world_tools.call(p_name, p_args);
+	}
+	if (wordspace::PerfMonitor::handles(p_name)) {
+		return perf.call(p_name, p_args);
 	}
 	if (test_tools && p_name == "test_lobby") {
 		return lobby.test_tool(p_args);

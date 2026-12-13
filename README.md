@@ -100,6 +100,8 @@ The world is not made of blocks: Claude can build with any Godot node and bring 
 | `save_world`, `load_world`, `new_world`, `list_worlds` | Named world saves (objects, models, sky/sun/floor, behaviors). Autosaves every 30 s and on quit, restores the last session on launch (`-- --fresh` starts empty). Saves live in `user://saves/`. |
 | `capture_view` | A screenshot from the user's eyes, a hand, or any camera position, returned to Claude as an image. |
 | `get_events` | Log of what the user said, looked at, pointed at (after a short dwell), pressed and grabbed, plus events behaviors log with `log_event(type, data)`. |
+| `profile_performance` | For "I'm lagging, fix it": the last 1-30 s of frames (fps against the headset's refresh rate, p95/max frame time, hitches and what came with them: shader compiles, slow behaviors, physics, GPU), whether the CPU or GPU is the bottleneck and where CPU time goes (behaviors' `_tick`, other scripts/signals/timers, physics, drawing, the app), draw calls, triangles, node growth, memory; each behavior's average and worst tick; the objects ranked by what makes them heavy (triangles, shadow-casting lights, particles, awake bodies, trimesh colliders on moving bodies, transparency, behavior time); and hints. `fresh: true` measures a new window, so Claude can pause or hide a suspect and compare. |
+| `set_behavior_enabled` | Pause or resume a behavior (and everything under it) without removing it; also brings back one the watchdog switched off. |
 
 Claude can't set the `script` property through these tools; scripts only go through the behavior tools and their checks. Network and window nodes can't be created.
 
@@ -108,6 +110,7 @@ Test them without a headset or Claude (needs `curl`, `jq`, and a display or `xvf
 ```bash
 tools/test_world_tools.sh /path/to/godot   # SKIP_NET=1 skips the model download
 tools/test_physics.sh /path/to/godot       # add_physics: bodies, shapes, falling
+tools/test_performance.sh /path/to/godot   # profile_performance on a deliberately laggy world
 ```
 
 ## Mixed reality: passthrough and a ruler for your real room
