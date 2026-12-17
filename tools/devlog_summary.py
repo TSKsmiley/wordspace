@@ -125,10 +125,14 @@ def summarize(path, timeline_limit, show_timeline):
 
     perf = [e for e in lines if e.get("type") == "perf"]
     if perf:
-        live = [e for e in perf if e.get("xr") in ("focussed", "flat")] or perf
+        live = [e for e in perf if e.get("xr") in ("focussed", "flat")]
+        if not live:
+            p(f"\nPerf: {len(perf)} samples, none with the headset in use (XR {dict(Counter(e.get('xr') for e in perf))}): "
+              "standby runs at about 1 fps, so these numbers say nothing about real performance")
+            live = perf
         fps = [e.get("fps", 0) for e in live]
         p95 = [e.get("p95_ms", 0) for e in live]
-        p(f"\nPerf ({len(perf)} samples of 5 s, {len(live)} with the headset in use): fps median {statistics.median(fps):.0f}, "
+        p(f"\nPerf ({len(perf)} samples of 5 s, {len([e for e in perf if e.get('xr') in ('focussed', 'flat')])} with the headset in use): fps median {statistics.median(fps):.0f}, "
           f"worst {min(fps):.0f}; frame p95 median {statistics.median(p95):.1f} ms, worst {max(p95):.1f} ms; "
           f"target {live[-1].get('target_fps')} fps")
         def stat(key, unit="", fn=None):

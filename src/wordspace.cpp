@@ -475,8 +475,10 @@ void Wordspace::log_perf() {
 		hitch_frame = *x;
 		last_hitch_log = uptime;
 	}
-	if (uptime >= next_perf_log) {
-		next_perf_log = uptime + 5.0;
+	// Wall clock, not uptime: the engine caps a frame's delta, so at 1 fps (headset in standby) uptime runs slow.
+	double wall = Time::get_singleton()->get_ticks_msec() / 1000.0;
+	if (wall >= next_perf_log) {
+		next_perf_log = wall + 5.0;
 		json d = perf.log_sample(5.0);
 		d.update(sys_counters.sample());
 		d["xr"] = xr_active ? xr_state : "flat";
