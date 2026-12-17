@@ -17,7 +17,7 @@ echo "Frame:  Wordspace $VER (built $BUILT)"
 
 git fetch -q origin master 2>/dev/null || echo "(could not fetch origin; comparing with the last fetched master)"
 LATEST="$(git rev-parse origin/master)"
-echo "master: $(git describe --tags --match 'v*' --always origin/master) ($(git rev-parse --short=7 origin/master))"
+echo "master: $(git rev-parse --short=7 origin/master), VERSION $(git show origin/master:VERSION 2>/dev/null)"
 if [ "$COMMIT" = "$LATEST" ]; then
   case "$VER" in *dirty*) echo "Up to date with master, but built with uncommitted changes."; exit 0;; esac
   echo "Up to date."

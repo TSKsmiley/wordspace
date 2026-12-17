@@ -2,9 +2,10 @@
 # Run at every build (see CMakeLists.txt); files are only rewritten when the version changes, so an
 # unchanged tree does not recompile. Inputs: SRC (repo root), OUT_HEADER, OUT_FILE.
 #
-# Scheme: VERSION holds the release number (semver, e.g. 0.1.0); a release is the git tag v<VERSION>.
-#   exactly on the tag, clean tree   -> 0.1.0
-#   5 commits after the tag          -> 0.1.0+5.gabc1234
+# Scheme: VERSION holds the release number (semver, e.g. 0.1.0). The release is the commit that last
+# changed VERSION (no git tags needed, so any checkout with history can work it out).
+#   on that commit, clean tree       -> 0.1.0
+#   5 commits after it               -> 0.1.0+5.gabc1234
 #   uncommitted changes              -> ...+dirty / 0.1.0+5.gabc1234.dirty
 #   no git (e.g. a source tarball)   -> 0.1.0+unknown
 file(READ "${SRC}/VERSION" BASE)
@@ -20,11 +21,16 @@ if(GIT_FOUND AND EXISTS "${SRC}/.git")
         OUTPUT_VARIABLE COMMIT OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE r1 ERROR_QUIET)
     execute_process(COMMAND "${GIT_EXECUTABLE}" rev-parse --short=7 HEAD WORKING_DIRECTORY "${SRC}"
         OUTPUT_VARIABLE SHORT OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
-    # Commits since the release tag; no tag yet counts as "not a release".
-    execute_process(COMMAND "${GIT_EXECUTABLE}" rev-list --count "v${BASE}..HEAD" WORKING_DIRECTORY "${SRC}"
-        OUTPUT_VARIABLE AHEAD OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE r2 ERROR_QUIET)
-    if(NOT r2 EQUAL 0)
-        set(AHEAD "untagged")
+    # Commits since VERSION last changed (a shallow clone may not know that commit: no count then).
+    execute_process(COMMAND "${GIT_EXECUTABLE}" log -1 --format=%H -- VERSION WORKING_DIRECTORY "${SRC}"
+        OUTPUT_VARIABLE REL OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    set(AHEAD "untagged")
+    if(NOT REL STREQUAL "")
+        execute_process(COMMAND "${GIT_EXECUTABLE}" rev-list --count "${REL}..HEAD" WORKING_DIRECTORY "${SRC}"
+            OUTPUT_VARIABLE AHEAD OUTPUT_STRIP_TRAILING_WHITESPACE RESULT_VARIABLE r2 ERROR_QUIET)
+        if(NOT r2 EQUAL 0)
+            set(AHEAD "untagged")
+        endif()
     endif()
     execute_process(COMMAND "${GIT_EXECUTABLE}" status --porcelain --untracked-files=no WORKING_DIRECTORY "${SRC}"
         OUTPUT_VARIABLE ST OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)

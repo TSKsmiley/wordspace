@@ -170,11 +170,11 @@ Claude logs in with your subscription through `~/.config/wordspace/claude.env` o
 
 ## Versions
 
-Every build knows its version. `VERSION` holds the release number ([semver](https://semver.org)); a release is the git tag `v<VERSION>` on master. Builds add the commit they came from:
+Every build knows its version. `VERSION` holds the release number ([semver](https://semver.org)); the release is the commit that last changed `VERSION`. Builds add how far past it they are and the commit they came from:
 
 | Build from | Version |
 | --- | --- |
-| the release tag | `0.1.0` |
+| the commit that set `VERSION` | `0.1.0` |
 | 5 commits after it | `0.1.0+5.gabc1234` |
 | a tree with uncommitted changes | `...dirty` at the end |
 
@@ -184,7 +184,7 @@ The version is shown under the title in the lobby, printed at startup (`[wordspa
 tools/frame_version.sh        # "Up to date." or "Behind master by N commit(s)."
 ```
 
-To release: bump `VERSION`, merge to master, then tag that commit `v<VERSION>` and push the tag.
+To release: bump `VERSION` in its own commit on master (optionally tag it `v<VERSION>`).
 
 ## Layout
 
