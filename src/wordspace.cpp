@@ -50,6 +50,59 @@ namespace godot {
 
 namespace {
 
+// "turn foveated rendering off", "disable foveation", also as whisper mishears it ("phogated rendering",
+// "this able foveuation"). Returns -1 (not a foveation command), 0 off, 1 on (eye), 2 fixed.
+int parse_foveation_speech(const std::string &p_text) {
+	std::string t;
+	for (char c : p_text) {
+		t += (char)std::tolower((unsigned char)c);
+	}
+	std::vector<std::string> w;
+	std::string cur;
+	for (char c : t) {
+		if (std::isalpha((unsigned char)c)) {
+			cur += c;
+		} else if (!cur.empty()) {
+			w.push_back(cur);
+			cur.clear();
+		}
+	}
+	if (!cur.empty()) {
+		w.push_back(cur);
+	}
+	if (w.empty() || w.size() > 8) {
+		return -1;
+	}
+	bool fov = false, rendering = false;
+	for (const std::string &x : w) {
+		rendering |= x == "rendering";
+		bool fo = x.rfind("fo", 0) == 0 || x.rfind("pho", 0) == 0 || x.rfind("fe", 0) == 0;
+		if ((fo && (x.find("vat") != std::string::npos || x.find("veat") != std::string::npos || x.find("vuat") != std::string::npos ||
+					x.find("veuat") != std::string::npos || x.find("vea") != std::string::npos)) ||
+				x.rfind("fovea", 0) == 0 || x.rfind("foveu", 0) == 0) {
+			fov = true;
+		}
+		if (fo && x.size() >= 6 && x.substr(x.size() - 3) == "ted") {
+			fov |= true; // "phogated", "fovated" next to "rendering" below
+		}
+	}
+	if (!fov) {
+		return -1;
+	}
+	auto has = [&](const char *a) { return std::find(w.begin(), w.end(), std::string(a)) != w.end(); };
+	if (has("fixed")) {
+		return 2;
+	}
+	bool off = has("off") || has("disable") || has("disabl") || has("disabled") || has("stop") || has("no") || has("without") ||
+			has("deactivate") || (has("able") && (has("this") || has("dis"))) || has("kill");
+	bool on = has("on") || has("enable") || has("enabled") || has("start") || has("activate") || has("eye") || has("back");
+	if (off == on) {
+		return -1;
+	}
+	(void)rendering;
+	return off ? 0 : 1;
+}
+
 const char *SYSTEM_PROMPT =
 		"You are the creator of Wordspace, a VR world the user is standing in. "
 		"The user talks to you by voice. Change the world only through the mcp__wordspace__ tools. "
@@ -1100,6 +1153,18 @@ void Wordspace::send_with_context(const String &p_text, const json &p_pointing, 
 	// "voice menu" / "choose a voice" opens the voice menu right away, in the lobby too.
 	if (wordspace::VoiceMenu::is_menu_request(to_std(p_text))) {
 		voice_menu.open();
+		return;
+	}
+	// Foveation on/off by voice, in the lobby too (where Claude is not asked).
+	if (int f = parse_foveation_speech(to_std(p_text)); f >= 0) {
+		using G = wordspace::Graphics;
+		G::Foveation got = graphics.set_foveation(f == 0 ? G::FOVEATION_OFF : f == 2 ? G::FOVEATION_FIXED : G::FOVEATION_EYE, "asked by voice");
+		wordspace::devlog::event("foveation_by_voice", { { "heard", to_std(p_text) }, { "mode", G::foveation_name(got) } });
+		String msg = got == G::FOVEATION_OFF ? String("Foveated rendering is off.") : vformat("Foveated rendering is on (%s).", G::foveation_name(got));
+		set_status(msg);
+		if (voice) {
+			voice->say(to_std(msg));
+		}
 		return;
 	}
 	{

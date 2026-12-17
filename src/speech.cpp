@@ -149,7 +149,8 @@ Transcript SpeechRecognizer::run(int request_id, const std::vector<float> &pcm, 
 	// Bias recognition towards the short spoken commands this app gets, so
 	// "there" is not heard as "air".
 	std::string prompt = "Put a cube there. Move this here. Make that one red. Put these over there. "
-						 "A sofa, a rug, a lamp, a coffee table and a TV.";
+						 "A sofa, a rug, a lamp, a coffee table and a TV. Continue. New world. Worlds. Tutorial. "
+						 "Turn foveated rendering off. Disable foveation.";
 	{
 		std::lock_guard<std::mutex> lock(mutex);
 		if (!vocabulary.empty()) {
