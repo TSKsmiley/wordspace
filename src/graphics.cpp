@@ -76,6 +76,7 @@ Graphics::Foveation Graphics::set_foveation(Foveation p_mode, const char *p_why)
 	foveation = p_mode;
 	if (p_mode == FOVEATION_OFF) {
 		viewport->set_vrs_mode(Viewport::VRS_DISABLED);
+		apply_screen_aa();
 		if (openxr->is_foveation_supported()) {
 			openxr->set_foveation_level(0);
 			openxr->set_foveation_dynamic(false);
@@ -90,14 +91,32 @@ Graphics::Foveation Graphics::set_foveation(Foveation p_mode, const char *p_why)
 		openxr->set_vrs_strength(eye ? 1.0 : 0.6);
 		viewport->set_vrs_mode(Viewport::VRS_XR);
 		viewport->set_vrs_update_mode(Viewport::VRS_UPDATE_ALWAYS); // re-centred on the gaze every frame
-		if (openxr->is_foveation_supported()) { // XR_FB_foveation runtimes do it themselves
+		apply_screen_aa();
+		if (openxr->is_foveation_supported()) {
+			// XR_FB_foveation runtimes (SteamVR on the Frame) hand Godot their own density
+			// map, eye-tracked through XR_META_foveation_eye_tracked. Subsampled images
+			// warp the picture in the Frame's headset (godot#124520) and dynamic
+			// foveation does nothing there yet (godot#124811), so both stay off.
+			if (openxr->has_method("set_foveation_with_subsampled_images")) { // Godot 4.7+, newer than our godot-cpp
+				openxr->call("set_foveation_with_subsampled_images", false);
+			}
+			openxr->set_foveation_dynamic(false);
 			openxr->set_foveation_level(eye ? 3 : 2);
-			openxr->set_foveation_dynamic(true);
 		}
 	}
 	UtilityFunctions::print(vformat("[graphics] foveation %s (%s), eye tracking %s, runtime foveation %s", foveation_name(foveation), p_why,
 			eye_tracking ? "available" : "not available", openxr->is_foveation_supported() ? "yes" : "no"));
 	return foveation;
+}
+
+void Graphics::apply_screen_aa() {
+	// On the Frame's Turnip driver, Godot 4.8's Mobile renderer only applies a density
+	// map when render subpasses are off (godot#124141), and with MSAA alone the whole
+	// view drops to low resolution (godot#113778). FXAA turns subpasses off, so it is
+	// on whenever foveation is.
+	if (viewport) {
+		viewport->set_screen_space_aa(foveation != FOVEATION_OFF ? Viewport::SCREEN_SPACE_AA_FXAA : Viewport::SCREEN_SPACE_AA_DISABLED);
+	}
 }
 
 nlohmann::json Graphics::foveation_status() const {
@@ -128,9 +147,9 @@ void Graphics::setup(Viewport *p_viewport, Environment *p_env, DirectionalLight3
 	apply(l, user_chose ? "--graphics" : "automatic");
 
 	if (xr) {
-		// Off by default: on the Steam Frame 0.2.1 (eye, with the runtime's XR_FB_foveation)
-		// showed nothing in the headset. Opt in with --foveation=eye|fixed or the tool.
-		Foveation f = FOVEATION_OFF;
+		// 0.2.1 warped the view on the Frame (subsampled images + subpasses, see
+		// set_foveation and apply_screen_aa). Falls back to fixed without eye tracking.
+		Foveation f = FOVEATION_EYE;
 		bool flag = !p_foveation.is_empty() && parse_foveation(std::string(p_foveation.utf8().get_data()), f);
 		set_foveation(f, flag ? "--foveation" : "automatic");
 	}
@@ -185,7 +204,7 @@ void Graphics::apply(Level p_level, const char *p_why) {
 	if (viewport) {
 		// MSAA keeps edges clean in a headset, where shimmering is very visible.
 		viewport->set_msaa_3d(max ? Viewport::MSAA_4X : Viewport::MSAA_2X);
-		viewport->set_screen_space_aa(Viewport::SCREEN_SPACE_AA_DISABLED);
+		apply_screen_aa();
 	}
 	slow_for = 0.0;
 	UtilityFunctions::print(vformat("[graphics] quality %s (%s)%s", name(p_level), p_why,

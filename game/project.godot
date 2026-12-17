@@ -25,4 +25,6 @@ openxr/enabled=true
 openxr/startup_alert=false
 openxr/extensions/render_model=true
 openxr/extensions/eye_gaze_interaction=true
+openxr/foveation_eye_tracked=true
+openxr/foveation_with_subsampled_images=false
 shaders/enabled=true

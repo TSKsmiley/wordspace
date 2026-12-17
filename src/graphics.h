@@ -49,6 +49,7 @@ public:
 	double target_fps() const;
 
 private:
+	void apply_screen_aa();
 
 	godot::Viewport *viewport = nullptr;
 	godot::Environment *env = nullptr;
