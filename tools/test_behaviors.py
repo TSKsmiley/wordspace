@@ -442,6 +442,19 @@ func _tick(delta):
     g, err = tool("spawn_cube", position=[0, 1.6, -3], color="orange")
     tool("test_end_turn")
     gid = g["id"]
+    # grabbing is opt-in: an unmarked object stays put
+    tool("test_input", button="grip", hand="right", down=True)
+    time.sleep(0.3)
+    tool("test_look", position=[0, 1.6, 0], target=[2, 1.6, -3])
+    time.sleep(0.4)
+    tool("test_input", button="grip", hand="right", down=False)
+    time.sleep(0.2)
+    check(abs(obj(gid)["position"][0]) < 0.01, "an object not marked grabbable can't be grabbed", obj(gid))
+    ev, _ = tool("get_events", types=["grab"])
+    check(not any(e.get("object") == gid for e in ev["events"]), "no grab event for an unmarked object", ev)
+    tool("test_look", position=[0, 1.6, 0], target=[0, 1.6, -3])
+    r, err = tool("set_properties", path=gid, properties={"metadata/grabbable": True})
+    check(not err, "mark the cube grabbable", r)
     tool("test_input", button="grip", hand="right", down=True)
     time.sleep(0.3)
     tool("test_look", position=[0, 1.6, 0], target=[2, 1.6, -3])
@@ -460,6 +473,18 @@ func _tick(delta):
     u, err = tool("undo")
     tool("test_end_turn")
     check(not err and abs(obj(gid)["position"][0]) < 0.01, "undo puts a hand-moved object back", [u, obj(gid)])
+    # grabbable objects can be picked up in play mode too
+    tool("set_mode", mode="play")
+    tool("test_input", button="grip", hand="right", down=True)
+    time.sleep(0.3)
+    tool("test_look", position=[0, 1.6, 0], target=[2, 1.6, -3])
+    check(wait_for(lambda: obj(gid)["position"][0] > 1.5), "a grabbable cube can be grabbed in play mode", obj(gid))
+    tool("test_input", button="grip", hand="right", down=False)
+    time.sleep(0.2)
+    tool("set_mode", mode="edit")
+    tool("test_look", position=[0, 1.6, 0], target=[0, 1.6, -3])
+    tool("set_properties", path=gid, properties={"position": [0, 1.6, -3]})
+    time.sleep(0.2)
     tool("set_properties", path=gid, properties={"metadata/grabbable": False})
     tool("test_input", button="grip", hand="right", down=True)
     time.sleep(0.3)
@@ -474,7 +499,8 @@ func _tick(delta):
     box = lambda n, x: {"type": "RigidBody3D", "name": n, "position": [x, 0, 0], "properties": {"freeze": True},
                         "children": [{"type": "MeshInstance3D", "properties": {"mesh": {"type": "BoxMesh", "size": [0.3, 0.3, 0.3]}}, "collision": "convex"}]}
     tool("test_begin_turn", label="a tower")
-    t, err = tool("create_node", node={"type": "Node3D", "name": "tower", "position": [0, 1.6, -3], "children": [box("b1", 0), box("b2", 0.6)]})
+    t, err = tool("create_node", node={"type": "Node3D", "name": "tower", "position": [0, 1.6, -3], "properties": {"metadata/grabbable": True},
+                                       "children": [box("b1", 0), box("b2", 0.6)]})
     tool("test_end_turn")
     check(not err, "built a two-piece tower", t)
     tool("test_input", button="grip", hand="right", down=True)

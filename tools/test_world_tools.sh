@@ -240,6 +240,7 @@ mkdir -p "$WORLD/behaviors"
 printf 'extends Behavior\nfunc _tick(delta):\n\ttarget.rotate_y(delta * params.get("speed", 1.0))\n' >"$WORLD/behaviors/spin.gd"
 check "attach a behavior to save" attach_behavior '{"object_id":"lamp","script":"behaviors/spin.gd","params":{"speed":2.5}}' '.isError == false'
 check "sun change is part of the world" set_properties '{"path":"Sun","properties":{"light_color":"#ff8844"}}' '.isError == false'
+check "mark the lamp grabbable" set_properties '{"path":"lamp","properties":{"metadata/grabbable":true}}' '.isError == false'
 check "save the world by name" save_world '{"name":"Living Room"}' '.isError == false and .value.behaviors == 1'
 check "save again without a name uses the current one" save_world '{}' '.isError == false and .value.name == "Living Room"'
 check "new world is empty" new_world '{}' '.isError == false'
@@ -249,6 +250,7 @@ check "after new_world: default sun colour" inspect '{"path":"Sun","properties":
 check "list worlds" list_worlds '{}' '([.value.worlds[].name] | index("Living Room") != null) and ([.value.worlds[].name] | index("before new") != null)'
 check "load by a loose name" load_world '{"name":"living room"}' '.isError == false and .value.behaviors_attached == 1 and .value.loaded == "Living Room"'
 check "loaded world brings its notes back" world_notes '{}' '.value.notes | test("den")'
+check "loaded lamp is still grabbable" inspect '{"path":"lamp"}' '.value.meta.grabbable == true'
 check "loaded objects are back" list_objects '{}' '[.value[].id] | (index("lamp") != null and index("pyramid") == null)'
 [ "${SKIP_NET:-0}" != 1 ] && check "loaded model kept its mesh" inspect '{"path":"duck"}' '.isError == false and .value.world_bounds != null'
 check "loaded floor" set_environment '{}' '.value.floor.size == 60'

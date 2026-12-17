@@ -211,8 +211,9 @@ hand is "left", "right" or "any" (default). button is "trigger", "grip", "a" (or
   The usual way to make something clickable: `if clicked(): ...`
 - `rumble(hand="any", strength=0.5, seconds=0.1)`: haptic buzz.
 
-The user is in **edit mode** (building: B/Y is talk, grip grabs, sticks move them around) or **play
-mode** (trying the world: every button belongs to behaviors, no talking, grabbing or moving). Holding
+The user is in **edit mode** (building: B/Y is talk, grip grabs objects marked grabbable, sticks move them around) or **play
+mode** (trying the world: every button belongs to behaviors, no talking or moving; objects marked
+grabbable can still be picked up with grip, and behaviors see that grip too). Holding
 the menu button for a second switches. In edit mode behaviors only see trigger, A/X and menu (the rest
 read as not pressed and the stick as zero); in play mode they see everything. So games and vehicles
 work in play mode; use trigger and A/X for things that should also work while building. If a world

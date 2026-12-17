@@ -1,9 +1,12 @@
 // Grabbing objects by hand: hold grip with a hand touching an object (within 8 cm),
-// or pointing at one, and it follows the hand until grip is let go. Top-level objects
-// under Objects move, and so do loose physics pieces inside them (a RigidBody3D part of
-// a block tower is taken on its own, not the whole tower). Grabbing what the other hand
-// holds passes it over. Prefab controls (sliders, levers, buttons) keep their own grip
-// handling, and an object with metadata grabbable = false stays put.
+// or pointing at one, and it follows the hand until grip is let go. Grabbing is opt-in
+// per object: only objects with metadata grabbable = true (on the object or an ancestor
+// under Objects; the nearest setting wins, so false inside a grabbable object pins that
+// part) can be taken, in edit and play mode alike. Everything else stays where Claude
+// put it. Top-level objects under Objects move, and so do loose physics pieces inside
+// them (a RigidBody3D part of a block tower is taken on its own, not the whole tower).
+// Grabbing what the other hand holds passes it over. A prefab (tv, slider...) is taken
+// whole when it is marked itself; its inner parts never are.
 // RigidBody3D objects are frozen while held and thrown with the hand's speed.
 // Each grab is one undo step, and grab/release go to the event log for Claude.
 #include "behavior_host.h"
@@ -72,7 +75,7 @@ Node3D *WorldTools::grab_target(int p_hand, const Transform3D &p_hand_t, std::st
 	}
 	auto grabbable = [&](Node *n) -> Node3D * {
 		Node3D *o = Object::cast_to<Node3D>(n);
-		if (!o || o->is_class("Prefab")) {
+		if (!o) {
 			return nullptr;
 		}
 		bool top = o->get_parent() == s.objects;
@@ -80,13 +83,17 @@ Node3D *WorldTools::grab_target(int p_hand, const Transform3D &p_hand_t, std::st
 		if (!top && !piece) {
 			return nullptr;
 		}
+		int opt = -1; // nearest grabbable setting from the object up: -1 none, 0 false, 1 true
 		for (Node *a = o; a && a != s.objects; a = a->get_parent()) {
-			if (a->has_meta("grabbable") && !(bool)a->get_meta("grabbable")) {
-				return nullptr;
+			if (opt < 0 && a->has_meta("grabbable")) {
+				opt = (bool)a->get_meta("grabbable") ? 1 : 0;
 			}
 			if (a != o && a->is_class("Prefab")) {
 				return nullptr;
 			}
+		}
+		if (opt != 1) {
+			return nullptr; // grabbing is opt-in per object
 		}
 		return o; // may be held by the other hand: grabbing it passes it over
 	};
@@ -116,13 +123,13 @@ Node3D *WorldTools::grab_target(int p_hand, const Transform3D &p_hand_t, std::st
 		double best_d = 0.08;
 		std::vector<Node3D *> cands;
 		for (int i = 0; i < s.objects->get_child_count(); i++) {
-			Node3D *top = grabbable(s.objects->get_child(i));
+			Node3D *top = Object::cast_to<Node3D>(s.objects->get_child(i));
 			if (!top) {
 				continue;
 			}
 			size_t before = cands.size();
-			pieces_of(top, cands);
-			if (cands.size() == before) {
+			pieces_of(top, cands); // a grabbable piece can sit inside an object that isn't
+			if (cands.size() == before && grabbable(top)) {
 				cands.push_back(top); // no loose pieces: the whole object
 			}
 		}
@@ -166,13 +173,13 @@ Node3D *WorldTools::grab_target(int p_hand, const Transform3D &p_hand_t, std::st
 		}
 	}
 	for (int i = 0; i < s.objects->get_child_count(); i++) {
-		Node3D *top = grabbable(s.objects->get_child(i));
+		Node3D *top = Object::cast_to<Node3D>(s.objects->get_child(i));
 		if (!top) {
 			continue;
 		}
 		std::vector<Node3D *> cands;
 		pieces_of(top, cands);
-		if (cands.empty()) {
+		if (cands.empty() && grabbable(top)) {
 			cands.push_back(top); // no loose pieces: the whole object
 		}
 		for (Node3D *c : cands) {
@@ -231,13 +238,6 @@ void WorldTools::grab_tick(double p_delta) {
 		}
 		String hn = HAND_NAMES[hand];
 		Held &h = held[hand];
-		if (bh->play_mode) {
-			// Play mode: the grip belongs to the world's behaviors.
-			if (h.object) {
-				grab_release(hand);
-			}
-			continue;
-		}
 		Transform3D ht = grab_hand_transform(hand);
 		if (h.object) {
 			Node3D *o = Object::cast_to<Node3D>(ObjectDB::get_instance(h.object));
