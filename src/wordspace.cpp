@@ -1318,7 +1318,7 @@ json Wordspace::tool_definitions() const {
 					{ "description", "Set the rendering quality. 'max' (on a PC): global illumination, reflections, volumetric fog, soft 8k shadows, MSAA 4x. "
 									 "'balanced': ambient occlusion, glow, soft shadows. 'performance': the lightest. Use when the user asks for "
 									 "e.g. \"max graphics\" or \"performance mode\", or when get_performance shows the frame rate below target. "
-									 "Optional foveation (headset only, on by default as 'eye'): 'eye' renders where the user looks at full detail "
+									 "Optional foveation (headset only, off by default, experimental: it blanked the view on the Steam Frame once): 'eye' renders where the user looks at full detail "
 									 "and the periphery lighter (falls back to 'fixed' without eye tracking), 'fixed' keeps a wide sharp centre, "
 									 "'off' renders everything at full detail. Only turn it off if the user sees blurry edges." },
 					{ "inputSchema", { { "type", "object" },

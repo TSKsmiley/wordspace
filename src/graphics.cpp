@@ -78,6 +78,7 @@ Graphics::Foveation Graphics::set_foveation(Foveation p_mode, const char *p_why)
 		viewport->set_vrs_mode(Viewport::VRS_DISABLED);
 		if (openxr->is_foveation_supported()) {
 			openxr->set_foveation_level(0);
+			openxr->set_foveation_dynamic(false);
 		}
 	} else {
 		// Radius = % of the half view kept at full shading rate; strength = how fast
@@ -127,7 +128,9 @@ void Graphics::setup(Viewport *p_viewport, Environment *p_env, DirectionalLight3
 	apply(l, user_chose ? "--graphics" : "automatic");
 
 	if (xr) {
-		Foveation f = FOVEATION_EYE; // falls back to fixed without eye tracking
+		// Off by default: on the Steam Frame 0.2.1 (eye, with the runtime's XR_FB_foveation)
+		// showed nothing in the headset. Opt in with --foveation=eye|fixed or the tool.
+		Foveation f = FOVEATION_OFF;
 		bool flag = !p_foveation.is_empty() && parse_foveation(std::string(p_foveation.utf8().get_data()), f);
 		set_foveation(f, flag ? "--foveation" : "automatic");
 	}
