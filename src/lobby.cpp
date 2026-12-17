@@ -2,6 +2,7 @@
 
 #include "behavior_host.h"
 #include "prefabs.h"
+#include "version.h"
 #include "world_tools.h"
 
 #include <godot_cpp/classes/box_mesh.hpp>
@@ -637,13 +638,16 @@ void Lobby::build() {
 	title->set_modulate(Color(1.5, 1.75, 2.1));
 	Label3D *tag = add_label(root, "tagline", "Build worlds with your voice", 64, 0.0034, Vector3(0, 2.82, -4.4));
 	tag->set_modulate(Color(0.75, 0.7, 0.95));
+	// Version, so "is this build up to date?" can be read off the headset (same string as ~/wordspace/VERSION).
+	Label3D *ver = add_label(root, "version", String("v") + version(), 42, 0.0034, Vector3(0, 2.6, -4.4));
+	ver->set_modulate(Color(0.55, 0.58, 0.7));
 
 	// Claude Code bills ANTHROPIC_API_KEY instead of the Claude subscription when it is
 	// set, and the Claude session started by the app inherits this environment. Warn about it.
 	if (api_key_in_use()) {
 		Label3D *warn = add_label(root, "api_key_warning",
 				"Warning: ANTHROPIC_API_KEY is set. Claude will bill that API key, not your Claude subscription.",
-				44, 0.0034, Vector3(0, 2.5, -4.4));
+				44, 0.0034, Vector3(0, 2.42, -4.4));
 		warn->set_width(3.4 / 0.0034); // wrap at 3.4 m
 		warn->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
 		warn->set_modulate(Color(1.6, 1.0, 0.35));
@@ -948,7 +952,7 @@ json Lobby::state() const {
 				{ "subtitle", to_std(c->subtitle ? c->subtitle->get_text() : String()) } });
 	}
 	return { { "active", active() }, { "busy", busy }, { "fading", fade_dir != 0 }, { "can_continue", can_continue() },
-		{ "world", to_std(current_world) }, { "cards", cs }, { "api_key_warning", api_key_in_use() },
+		{ "world", to_std(current_world) }, { "cards", cs }, { "api_key_warning", api_key_in_use() }, { "version", version() },
 		{ "world_visible", links.objects ? links.objects->is_visible() : true } };
 }
 

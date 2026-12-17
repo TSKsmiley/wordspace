@@ -1,4 +1,5 @@
 #include "mcp_server.h"
+#include "version.h"
 
 #include <httplib.h>
 
@@ -126,7 +127,7 @@ json McpServer::handle_rpc(const json &req, bool &is_notification) {
 		return ok({
 				{ "protocolVersion", params.value("protocolVersion", DEFAULT_PROTOCOL_VERSION) },
 				{ "capabilities", { { "tools", json::object() } } },
-				{ "serverInfo", { { "name", "wordspace" }, { "version", "0.1.0" } } },
+				{ "serverInfo", { { "name", "wordspace" }, { "version", version() } } },
 				{ "instructions", get_instructions() },
 		});
 	}

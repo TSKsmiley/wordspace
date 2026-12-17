@@ -27,4 +27,5 @@ for v in $VOICES; do
 done
 rsync -avL --progress "${FILES[@]}" "$HOST":.local/share/wordspace-piper/
 
-echo "Deployed. Start it on the headset with: ssh $HOST '~/wordspace/wordspace.arm64'"
+echo "Deployed Wordspace $(sed -n 's/^version=//p' build-frame/VERSION 2>/dev/null)."
+echo "Start it on the headset with: ssh $HOST '~/wordspace/wordspace.arm64'"
