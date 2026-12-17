@@ -175,6 +175,7 @@ private:
 	// Spoken replies (tts.h); --mute turns them off.
 	wordspace::Graphics graphics;
 	String graphics_arg; // --graphics=max|balanced|performance
+	String foveation_arg; // --foveation=eye|fixed|off
 	std::unique_ptr<wordspace::Voice> voice;
 	std::unique_ptr<wordspace::PiperVoice> preview; // voice menu samples
 	AudioStreamPlayer *preview_player = nullptr;

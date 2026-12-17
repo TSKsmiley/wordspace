@@ -41,6 +41,7 @@ public:
 		McpServer *mcp = nullptr; // to answer fresh=true calls later
 		std::function<double()> target_fps;
 		std::function<std::string()> quality; // current graphics quality name
+		std::function<std::string()> foveation; // "eye", "fixed" or "off" (always "off" flatscreen)
 		bool xr = false;
 	};
 

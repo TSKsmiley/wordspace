@@ -24,4 +24,7 @@ textures/vram_compression/import_etc2_astc=true
 openxr/enabled=true
 openxr/startup_alert=false
 openxr/extensions/render_model=true
+openxr/extensions/eye_gaze_interaction=true
+openxr/foveation_level=3
+openxr/foveation_dynamic=true
 shaders/enabled=true
