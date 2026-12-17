@@ -2,7 +2,7 @@
 # Builds Wordspace for the Steam Frame (Linux arm64) on the PC:
 #  1. cross-compiles the C++ extension (release, speech on the CPU)
 #  2. exports the game with the matching Godot export template
-# Output: build-frame/ (wordspace.arm64, wordspace.pck, the .so). Then tools/deploy_frame.sh.
+# Output: build-frame/ (wordspace.arm64, wordspace.pck, the .so, VERSION). Then tools/deploy_frame.sh.
 # Needs: aarch64-linux-gnu-gcc (pacman: aarch64-linux-gnu-gcc), godot on PATH.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -31,4 +31,6 @@ cmake -S . -B build-arm64-release -DCMAKE_TOOLCHAIN_FILE=cmake/aarch64-linux-gnu
 mkdir -p build-frame
 "$GODOT" --headless --path game --import >/dev/null 2>&1 || true
 "$GODOT" --headless --path game --export-release "Steam Frame (Linux arm64)" ../build-frame/wordspace.arm64
-echo "Built build-frame/. Next: tools/deploy_frame.sh"
+# VERSION goes to ~/wordspace/VERSION on the headset; tools/frame_version.sh compares it with git.
+cp build-arm64-release/VERSION build-frame/VERSION
+echo "Built build-frame/ ($(sed -n 's/^version=//p' build-frame/VERSION)). Next: tools/deploy_frame.sh"

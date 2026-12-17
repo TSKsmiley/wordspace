@@ -168,6 +168,24 @@ ssh frame '~/wordspace/wordspace.arm64'      # or add ~/wordspace/wordspace.arm6
 
 Claude logs in with your subscription through `~/.config/wordspace/claude.env` on the headset (`CLAUDE_CODE_OAUTH_TOKEN=<token>`, mode 600), which the app loads into Claude Code's environment. `frame_setup.sh` reuses an existing Claude Code install and token file; only if there is none, run `claude setup-token` on the PC and save the token there. `build_frame.sh` downloads the export templates that match your Godot version once. Not run on the headset yet.
 
+## Versions
+
+Every build knows its version. `VERSION` holds the release number ([semver](https://semver.org)); a release is the git tag `v<VERSION>` on master. Builds add the commit they came from:
+
+| Build from | Version |
+| --- | --- |
+| the release tag | `0.1.0` |
+| 5 commits after it | `0.1.0+5.gabc1234` |
+| a tree with uncommitted changes | `...dirty` at the end |
+
+The version is shown under the title in the lobby, printed at startup (`[wordspace] Wordspace v...` in `~/wordspace/logs/` on the Frame), reported as the MCP server's version, and written to `~/wordspace/VERSION` on the headset by the build and deploy scripts (`version=`, `commit=`, `built=`). To check whether the Frame runs the latest master:
+
+```bash
+tools/frame_version.sh        # "Up to date." or "Behind master by N commit(s)."
+```
+
+To release: bump `VERSION`, merge to master, then tag that commit `v<VERSION>` and push the tag.
+
 ## Layout
 
 | Path | What |

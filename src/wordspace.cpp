@@ -37,6 +37,7 @@
 #include <godot_cpp/classes/xr_server.hpp>
 
 #include "json_util.h"
+#include "version.h"
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -145,6 +146,7 @@ void Wordspace::_ready() {
 
 	// Flatscreen mode for testing without a headset: automatic when OpenXR is not
 	// running, or forced with `-- --flat` on the command line.
+	UtilityFunctions::print("[wordspace] Wordspace v", wordspace::version(), " (commit ", wordspace::version_commit(), ")");
 	PackedStringArray user_args = OS::get_singleton()->get_cmdline_user_args();
 	bool force_flat = user_args.has("--flat");
 	for (const String &a : user_args) {

@@ -13,6 +13,7 @@ Test tooling only: nothing here ships in the app.
 import argparse
 import base64
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -124,6 +125,7 @@ try:
     check(not s["can_continue"] and not s["cards"][0]["enabled"], "Continue is disabled with no saved world", s)
     check("No saved world" in s["cards"][0]["subtitle"], "Continue says there is no saved world", s)
     check(not s["world_visible"], "the world is hidden behind the lobby", s)
+    check(re.match(r"^\d+\.\d+\.\d+(\+\S+)?$", s.get("version", "")), "the lobby shows a version number", s.get("version"))
     screenshot("lobby.jpg")
     screenshot("lobby_wide.jpg", **{"from": "custom", "position": [0, 2.6, 3.2], "look_at": [0, 1.2, -2.0], "fov": 70})
 

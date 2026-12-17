@@ -77,7 +77,20 @@ add_library(wordspace SHARED
     src/room_tools.cpp
     src/lobby.cpp
     src/tutorial.cpp
-    src/perf_monitor.cpp)
+    src/perf_monitor.cpp
+    src/version.cpp)
+
+# Version (see cmake/version.cmake): regenerated at every build from VERSION + git, so a build always
+# carries the commit it was made from. Also writes <build dir>/VERSION for the install folder.
+set(WORDSPACE_VERSION_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/version_info.h")
+add_custom_target(wordspace_version
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DOUT_HEADER=${WORDSPACE_VERSION_HEADER}
+        -DOUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/VERSION -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake
+    BYPRODUCTS ${WORDSPACE_VERSION_HEADER} ${CMAKE_CURRENT_BINARY_DIR}/VERSION
+    COMMENT "Wordspace version"
+    VERBATIM)
+add_dependencies(wordspace wordspace_version)
+target_include_directories(wordspace PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 target_link_libraries(wordspace PRIVATE godot-cpp httplib::httplib nlohmann_json::nlohmann_json whisper)
 
