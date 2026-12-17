@@ -188,11 +188,35 @@ tools/frame_version.sh        # "Up to date." or "Behind master by N commit(s)."
 
 To release: bump `VERSION` in its own commit on master (optionally tag it `v<VERSION>`).
 
+## Logs
+
+Every run writes a session log, one JSON object per line, to `~/.local/share/wordspace/logs/<date>-<time>.jsonl` (the newest 30 runs are kept; `$XDG_DATA_HOME` moves it). By default it holds only what it takes to resolve an issue: the version, device and arguments, engine errors and warnings (a repeating error is counted, not written again), Claude Code's startup and failed turns, a crash's backtrace, and a note when the previous run did not end cleanly.
+
+**Development mode** logs everything needed to keep developing from a play session, in order: every transcript of what you said (and what you pointed at), push-to-talk, the requests sent to Claude with their context, Claude's tool calls and replies, how long each turn and each tool took, world events (grabs, saves, loads, mode changes), XR session changes, the console output, and a perf sample every 5 s (fps, frame-time percentiles, CPU time per phase, GPU busy and clock from the kernel, temperatures, memory, triangles and draw calls, foveation and quality, the costliest behaviors) plus every big hitch with its likely cause. It is off by default. Turn it on in `~/.config/wordspace/settings.cfg`:
+
+```
+dev_mode = true
+```
+
+or for one run with `-- --dev-mode` (`--no-dev-mode` turns it off, `--log-dir=PATH` moves the logs). Without development mode the console doesn't show transcripts or requests either.
+
+From the PC:
+
+```bash
+tools/frame_logs.sh              # fetch the Frame's logs into logs-frame/ and summarize the newest run
+tools/frame_logs.sh -n 3         # the newest 3 runs
+tools/frame_logs.sh --dev-mode on   # turn development mode on (or off) on the headset
+tools/frame_logs.sh --local FILE.jsonl   # summarize a log that is already here
+```
+
+The summary gives how the run ended, the problems, perf and Claude statistics, and a timeline of what was said and done. The raw lines have more.
+
 ## Layout
 
 | Path | What |
 | --- | --- |
 | `src/wordspace.cpp` | Root node: XR rig, world, tools, pointing |
+| `src/devlog.*`, `src/devlog_godot.*` | Session log, development mode, kernel GPU/CPU/temperature counters |
 | `src/mcp_server.cpp` | MCP server (Streamable HTTP, JSON responses) |
 | `src/claude_session.cpp` | Runs Claude Code and talks stream-json over pipes |
 | `src/voice.cpp` | Push to talk, pose history, pointing words, ghosts |

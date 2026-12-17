@@ -8,6 +8,8 @@
 #include "claude_session.h"
 #include "lobby.h"
 #include "mcp_server.h"
+#include "devlog.h"
+#include "devlog_godot.h"
 #include "perf_monitor.h"
 #include "room_tools.h"
 #include "speech.h"
@@ -202,6 +204,17 @@ private:
 	wordspace::McpServer mcp;
 	wordspace::WorldTools world_tools;
 	wordspace::PerfMonitor perf; // profile_performance (perf_monitor.h)
+	// Session log (devlog.h): engine errors always, everything else in development mode.
+	Ref<DevLogLogger> devlogger;
+	wordspace::devlog::SystemCounters sys_counters;
+	double next_perf_log = 5.0;
+	double last_hitch_log = -10.0;
+	bool hitch_pending = false; // a slow frame: logged with the next frame's sample, where its costs show
+	wordspace::PerfMonitor::Sample hitch_frame;
+	std::string xr_state = "none";
+	void on_xr_signal(const String &p_name);
+	void on_xr_refresh_rate(double p_rate);
+	void log_perf();
 	wordspace::RoomTools room; // passthrough, ruler, room modelling (room_tools.h)
 	wordspace::ClaudeSession claude;
 	wordspace::Lobby lobby; // start screen: continue, new, tutorial, exit (lobby.h)

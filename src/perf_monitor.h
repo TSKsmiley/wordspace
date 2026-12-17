@@ -57,6 +57,8 @@ public:
 	ToolResult call(const std::string &p_name, const nlohmann::json &p_args);
 	// Short summary of the last p_seconds for get_performance.
 	nlohmann::json summary(double p_seconds) const;
+	// Compact numbers for the development log's perf samples (no scene walk: cheap enough every few seconds).
+	nlohmann::json log_sample(double p_seconds) const;
 
 	struct Sample {
 		double t = 0.0; // uptime when the frame ended
@@ -75,6 +77,8 @@ public:
 		uint32_t active_bodies = 0;
 		uint64_t pipelines = 0; // cumulative shader pipeline compilations
 	};
+	// The newest frame's sample, or nullptr.
+	const Sample *last_sample() const;
 
 private:
 	nlohmann::json report(double p_seconds, int p_top) const;

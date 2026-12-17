@@ -6,6 +6,8 @@
 // when you said it. Transcription can finish later and the positions stay exact.
 #include "wordspace.h"
 
+#include "devlog.h"
+
 #include <godot_cpp/classes/audio_server.hpp>
 #include <godot_cpp/classes/audio_stream_microphone.hpp>
 #include <godot_cpp/classes/box_mesh.hpp>
@@ -330,6 +332,7 @@ void Wordspace::talk_begin() {
 		speech.set_vocabulary(names);
 	}
 	talk_start_usec = Time::get_singleton()->get_ticks_usec();
+	wordspace::devlog::event("talk_begin");
 	if (inject_audio.empty()) {
 		talk_audio_rate = mic_rate;
 	}
@@ -350,6 +353,7 @@ void Wordspace::talk_end() {
 	}
 	talking = false;
 	finish_at = uptime + RELEASE_TAIL_SECONDS;
+	wordspace::devlog::event("talk_end", { { "held_s", std::round((Time::get_singleton()->get_ticks_usec() - talk_start_usec) / 1e5) / 10.0 } });
 	if (!mic_capture.is_valid()) {
 		// Test clip: the clip has ended, so pad with silence instead of recording.
 		talk_audio.resize(talk_audio.size() + (size_t)(talk_audio_rate * RELEASE_TAIL_SECONDS), 0.0f);
@@ -361,6 +365,7 @@ void Wordspace::talk_finish() {
 		return;
 	}
 	if (talk_audio.size() < talk_audio_rate * 0.6) {
+		wordspace::devlog::event("talk_too_short");
 		set_status("Too short, hold the button while you speak");
 		return;
 	}
@@ -466,7 +471,21 @@ void Wordspace::on_transcript(const wordspace::Transcript &p_t) {
 	}
 
 	String text = String::utf8(p_t.text.c_str());
-	UtilityFunctions::print(vformat("[voice] %s pass in %.2f s: \"%s\" (%d pointing words, %d with a gesture)", p_t.is_final ? "final" : "live", p_t.seconds, text, (int)found.size(), gestures));
+	if (wordspace::devlog::dev()) {
+		UtilityFunctions::print(vformat("[voice] %s pass in %.2f s: \"%s\" (%d pointing words, %d with a gesture)", p_t.is_final ? "final" : "live", p_t.seconds, text, (int)found.size(), gestures));
+		json words = json::array();
+		for (const Found &f : found) {
+			json w = { { "word", f.word }, { "gesture", f.gesture } };
+			if (f.ray.hit) {
+				w["object"] = to_std_v(f.ray.object_id);
+			}
+			words.push_back(w);
+		}
+		// Every final transcript, also ones the lobby or voice menu handle; live passes only briefly.
+		wordspace::devlog::event(p_t.is_final ? "heard" : "heard_live",
+				{ { "text", p_t.text }, { "whisper_s", std::round(p_t.seconds * 100.0) / 100.0 }, { "pointing_words", words },
+						{ "spoken_s", std::round(talk_audio.size() / std::max(1.0, (double)talk_audio_rate) * 10.0) / 10.0 } });
+	}
 	if (!p_t.is_final) {
 		set_status("\"" + text + "\"");
 		return;

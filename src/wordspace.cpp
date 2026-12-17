@@ -134,6 +134,8 @@ void Wordspace::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("on_controller_button", "name", "hand"), &Wordspace::on_controller_button);
 	ClassDB::bind_method(D_METHOD("on_controller_button_released", "name", "hand"), &Wordspace::on_controller_button_released);
 	ClassDB::bind_method(D_METHOD("log_event", "type", "data"), &Wordspace::log_event, DEFVAL(Dictionary()));
+	ClassDB::bind_method(D_METHOD("on_xr_signal", "name"), &Wordspace::on_xr_signal);
+	ClassDB::bind_method(D_METHOD("on_xr_refresh_rate", "rate"), &Wordspace::on_xr_refresh_rate);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "mcp_port"), "set_mcp_port", "get_mcp_port");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "claude_path"), "set_claude_path", "get_claude_path");
 	ADD_SIGNAL(MethodInfo("claude_event", PropertyInfo(Variant::DICTIONARY, "event")));
@@ -146,8 +148,21 @@ void Wordspace::_ready() {
 
 	// Flatscreen mode for testing without a headset: automatic when OpenXR is not
 	// running, or forced with `-- --flat` on the command line.
-	UtilityFunctions::print("[wordspace] Wordspace v", wordspace::version(), " (commit ", wordspace::version_commit(), ")");
 	PackedStringArray user_args = OS::get_singleton()->get_cmdline_user_args();
+	{
+		std::vector<std::string> args;
+		for (const String &a : user_args) {
+			args.push_back(to_std(a));
+		}
+		wordspace::devlog::start(args);
+		devlogger.instantiate();
+		OS::get_singleton()->add_logger(devlogger);
+	}
+	UtilityFunctions::print("[wordspace] Wordspace v", wordspace::version(), " (commit ", wordspace::version_commit(), ")");
+	if (!wordspace::devlog::path().empty()) {
+		UtilityFunctions::print("[wordspace] session log: ", to_godot(wordspace::devlog::path()),
+				wordspace::devlog::dev() ? " (development mode)" : " (errors only; dev_mode = true in " + to_godot(wordspace::devlog::settings_path()) + " logs everything)");
+	}
 	bool force_flat = user_args.has("--flat");
 	for (const String &a : user_args) {
 		if (a.begins_with("--claude=")) {
@@ -166,6 +181,11 @@ void Wordspace::_ready() {
 	xr_active = !force_flat && openxr.is_valid() && openxr->is_initialized();
 	if (xr_active) {
 		get_viewport()->set_use_xr(true);
+		for (const char *sig : { "session_begun", "session_stopping", "session_synchronized", "session_focussed", "session_visible",
+					 "session_loss_pending", "instance_exiting", "pose_recentered" }) {
+			openxr->connect(sig, Callable(this, "on_xr_signal").bind(String(sig)));
+		}
+		openxr->connect("refresh_rate_changed", Callable(this, "on_xr_refresh_rate"));
 	} else {
 		UtilityFunctions::print("[wordspace] Flatscreen mode: right-drag to look, WASD/QE to move, hold Space to talk; the crosshair is your pointer.");
 	}
@@ -388,6 +408,82 @@ void Wordspace::_exit_tree() {
 	mcp.stop();
 	world_tools.on_exit(); // autosave while the world is still here, before behaviors shut down
 	behaviors.shutdown();
+	if (devlogger.is_valid()) {
+		OS::get_singleton()->remove_logger(devlogger);
+		devlogger.unref();
+	}
+	wordspace::devlog::stop("quit");
+}
+
+void Wordspace::on_xr_signal(const String &p_name) {
+	std::string name = to_std(p_name);
+	if (name.rfind("session_", 0) == 0) {
+		xr_state = name.substr(8);
+	}
+	// Losing the session or tracking is worth knowing about even without development mode.
+	if (name == "session_loss_pending" || name == "instance_exiting") {
+		wordspace::devlog::always("xr", { { "event", name } });
+	} else {
+		wordspace::devlog::event("xr", { { "event", name } });
+	}
+}
+
+void Wordspace::on_xr_refresh_rate(double p_rate) {
+	wordspace::devlog::event("xr", { { "event", "refresh_rate_changed" }, { "hz", p_rate } });
+}
+
+void Wordspace::log_perf() {
+	const wordspace::PerfMonitor::Sample *x = perf.last_sample();
+	if (!x) {
+		return;
+	}
+	double budget = 1000.0 / std::max(1.0, graphics.target_fps());
+	if (hitch_pending) {
+		hitch_pending = false;
+		// A frame's costs show in the sample of the frame after it, so both go in.
+		auto parts = [](const wordspace::PerfMonitor::Sample &f) {
+			return json{ { "frame_ms", std::round(f.frame_ms * 10) / 10 }, { "process_ms", std::round(f.process_ms * 10) / 10 },
+				{ "physics_ms", std::round(f.physics_ms * 10) / 10 }, { "app_ms", std::round(f.app_ms * 10) / 10 },
+				{ "behaviors_ms", std::round(f.behaviors_ms * 10) / 10 }, { "render_cpu_ms", std::round(f.render_cpu_ms * 10) / 10 },
+				{ "gpu_ms", std::round(f.gpu_ms * 10) / 10 }, { "triangles", f.primitives }, { "nodes", f.nodes } };
+		};
+		std::vector<std::string> causes;
+		if (x->pipelines > hitch_frame.pipelines) {
+			causes.push_back("shader_compile");
+		}
+		if (std::max(hitch_frame.behaviors_ms, x->behaviors_ms) > budget * 0.5) {
+			causes.push_back("behaviors");
+		}
+		if (std::max(hitch_frame.physics_ms, x->physics_ms) > budget * 0.5) {
+			causes.push_back("physics");
+		}
+		if (std::max(hitch_frame.app_ms - hitch_frame.behaviors_ms, x->app_ms - x->behaviors_ms) > budget * 0.5) {
+			causes.push_back("app");
+		}
+		if (std::max(hitch_frame.render_cpu_ms, x->render_cpu_ms) > budget) {
+			causes.push_back("render");
+		}
+		if (causes.empty()) {
+			causes.push_back("unknown (outside the app: OS, runtime or the GPU)");
+		}
+		wordspace::devlog::event("hitch", { { "frame", parts(hitch_frame) }, { "next_frame", parts(*x) }, { "causes", causes },
+												  { "talking", talking }, { "claude_working", turns_pending > 0 } });
+	}
+	// 3x budget, at most one a second, and not while the headset is in standby (capped at 1 fps).
+	if (x->frame_ms > budget * 3.0 && uptime - last_hitch_log > 1.0 && uptime > 5.0 && (!xr_active || xr_state == "focussed")) {
+		hitch_pending = true;
+		hitch_frame = *x;
+		last_hitch_log = uptime;
+	}
+	if (uptime >= next_perf_log) {
+		next_perf_log = uptime + 5.0;
+		json d = perf.log_sample(5.0);
+		d.update(sys_counters.sample());
+		d["xr"] = xr_active ? xr_state : "flat";
+		d["mode"] = lobby.active() ? "lobby" : behaviors.play_mode ? "play" : "edit";
+		d["objects"] = objects_root ? objects_root->get_child_count() : 0;
+		wordspace::devlog::event("perf", std::move(d));
+	}
 }
 
 void Wordspace::build_rig() {
@@ -725,7 +821,16 @@ void Wordspace::_process(double p_delta) {
 		}
 	}
 	mcp.drain([this](const std::string &name, const json &args) {
+		uint64_t t0 = Time::get_singleton()->get_ticks_usec();
 		ToolResult r = behaviors.run_tool(name, args, [&]() { return handle_tool(name, args); });
+		if (wordspace::devlog::dev()) {
+			json d = { { "name", name }, { "ms", std::round((Time::get_singleton()->get_ticks_usec() - t0) / 100.0) / 10.0 }, { "is_error", r.is_error },
+				{ "args", wordspace::devlog::clip_json(args, 1500) } };
+			if (r.is_error || name != "capture_view") {
+				d["result"] = wordspace::devlog::clip_json(r.value, r.is_error ? 2000 : 600);
+			}
+			wordspace::devlog::event("tool", std::move(d));
+		}
 		world_tools.note_tool_call(name); // before the result, so save_world/load_world set the saved state after it
 		if (!r.is_error) {
 			tutorial.on_tool(name); // the tutorial ticks steps off by the tools Claude used
@@ -747,16 +852,21 @@ void Wordspace::_process(double p_delta) {
 	update_controller_models();
 	graphics.process(p_delta);
 	perf.end_frame();
+	if (wordspace::devlog::dev()) {
+		log_perf();
+	}
 }
 
 void Wordspace::poll_claude() {
 	for (const std::string &line : claude.take_stderr_lines()) {
 		UtilityFunctions::print("[claude stderr] " + to_godot(line));
+		wordspace::devlog::always("claude_stderr", { { "text", wordspace::devlog::clip(line, 2000) } });
 	}
 	for (const std::string &line : claude.take_stdout_lines()) {
 		Variant parsed = JSON::parse_string(to_godot(line));
 		if (parsed.get_type() != Variant::DICTIONARY) {
 			UtilityFunctions::print("[claude] " + to_godot(line));
+			wordspace::devlog::event("claude_output", { { "text", wordspace::devlog::clip(line, 2000) } });
 			continue;
 		}
 		Dictionary ev = parsed;
@@ -765,6 +875,11 @@ void Wordspace::poll_claude() {
 
 		if (type == "system" && String(ev.get("subtype", "")) == "init") {
 			UtilityFunctions::print("[claude] session ", ev.get("session_id", ""), ", MCP servers: ", JSON::stringify(ev.get("mcp_servers", Array())));
+			// Always: which Claude Code and model ran, and whether the MCP server connected.
+			wordspace::devlog::always("claude_init", { { "session_id", to_std(String(ev.get("session_id", ""))) },
+															 { "model", to_std(String(ev.get("model", ""))) },
+															 { "claude_code_version", to_std(String(ev.get("claude_code_version", ""))) },
+															 { "mcp_servers", wordspace::variant_to_json(ev.get("mcp_servers", Array()), 3) } });
 		} else if (type == "assistant") {
 			Dictionary msg = ev.get("message", Dictionary());
 			Array content = msg.get("content", Array());
@@ -773,10 +888,19 @@ void Wordspace::poll_claude() {
 				String btype = block.get("type", "");
 				if (btype == "text") {
 					String text = block.get("text", "");
-					UtilityFunctions::print("[claude] ", text);
+					if (wordspace::devlog::dev()) {
+						UtilityFunctions::print("[claude] ", text);
+						wordspace::devlog::event("claude_reply", { { "text", wordspace::devlog::clip(to_std(text), 4000) },
+																		 { "turn_s", std::round((uptime - turn_started) * 100) / 100 } });
+					}
 					show_reply(text);
 				} else if (btype == "tool_use") {
-					UtilityFunctions::print("[claude] tool ", block.get("name", ""), " ", JSON::stringify(block.get("input", Dictionary())));
+					if (wordspace::devlog::dev()) {
+						UtilityFunctions::print("[claude] tool ", block.get("name", ""), " ", JSON::stringify(block.get("input", Dictionary())));
+						wordspace::devlog::event("claude_tool_call", { { "name", to_std(String(block.get("name", ""))) },
+																			 { "input", wordspace::devlog::clip_json(wordspace::variant_to_json(block.get("input", Dictionary()), 6), 3000) },
+																			 { "turn_s", std::round((uptime - turn_started) * 100) / 100 } });
+					}
 					turn_tool_calls++;
 					turn_last_tool = String(block.get("name", "")).replace("mcp__wordspace__", "").replace("_", " ");
 					next_status_refresh = 0.0;
@@ -784,6 +908,20 @@ void Wordspace::poll_claude() {
 			}
 		} else if (type == "result") {
 			UtilityFunctions::print("[claude] turn done in ", ev.get("duration_ms", 0), " ms, error: ", ev.get("is_error", false));
+			{
+				json d = { { "duration_ms", (int64_t)ev.get("duration_ms", 0) }, { "duration_api_ms", (int64_t)ev.get("duration_api_ms", 0) },
+					{ "num_turns", (int64_t)ev.get("num_turns", 0) }, { "tool_calls", turn_tool_calls }, { "is_error", (bool)ev.get("is_error", false) },
+					{ "subtype", to_std(String(ev.get("subtype", ""))) } };
+				if (ev.has("usage")) {
+					d["usage"] = wordspace::variant_to_json(ev.get("usage", Dictionary()), 2);
+				}
+				if ((bool)ev.get("is_error", false)) {
+					d["result"] = wordspace::devlog::clip(to_std(String(ev.get("result", ""))), 2000);
+					wordspace::devlog::always("claude_turn_error", d);
+				} else {
+					wordspace::devlog::event("claude_turn_done", d);
+				}
+			}
 			clear_ghosts_at = uptime + 1.5;
 			behaviors.end_turn();
 			tutorial.on_turn_done(ev.get("is_error", false));
@@ -1030,7 +1168,13 @@ void Wordspace::send_with_context(const String &p_text, const json &p_pointing, 
 
 void Wordspace::dispatch_turn(const String &p_spoken, const std::string &p_message) {
 	behaviors.begin_turn(p_spoken);
-	UtilityFunctions::print("[wordspace] -> claude: ", to_godot(p_message));
+	if (wordspace::devlog::dev()) {
+		UtilityFunctions::print("[wordspace] -> claude: ", to_godot(p_message));
+		size_t ctx = p_message.find("\n\n<context>");
+		wordspace::devlog::event("claude_request", { { "spoken", to_std(p_spoken) },
+														  { "context", wordspace::devlog::clip(ctx == std::string::npos ? std::string() : p_message.substr(ctx + 2), 6000) },
+														  { "queued_while_busy", turns_pending > 0 } });
+	}
 	if (!claude.send_user_text(p_message)) {
 		set_status("Claude Code is not running");
 		return;

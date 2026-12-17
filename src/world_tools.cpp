@@ -1,5 +1,7 @@
 #include "world_tools.h"
 
+#include "devlog.h"
+
 #include "json_util.h"
 
 #include <godot_cpp/classes/animation_player.hpp>
@@ -1155,6 +1157,9 @@ ToolResult WorldTools::get_events(const json &a) {
 }
 
 void WorldTools::log(const std::string &p_type, json p_data) {
+	if (devlog::dev()) {
+		devlog::event(p_type, p_data); // the session log gets the same events, between the rest
+	}
 	events.add(p_type, std::move(p_data), uptime);
 }
 

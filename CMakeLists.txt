@@ -78,6 +78,8 @@ add_library(wordspace SHARED
     src/lobby.cpp
     src/tutorial.cpp
     src/perf_monitor.cpp
+    src/devlog.cpp
+    src/devlog_godot.cpp
     src/version.cpp)
 
 # Version (see cmake/version.cmake): regenerated at every build from VERSION + git, so a build always

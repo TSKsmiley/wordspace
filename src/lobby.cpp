@@ -1,5 +1,7 @@
 #include "lobby.h"
 
+#include "devlog.h"
+
 #include "behavior_host.h"
 #include "prefabs.h"
 #include "version.h"
@@ -994,7 +996,7 @@ bool Lobby::handle_speech(const String &p_text) {
 		}
 		return true;
 	}
-	UtilityFunctions::print("[lobby] heard \"" + p_text + "\": " + String(choice_name(cmd.choice)));
+	UtilityFunctions::print(devlog::dev() ? "[lobby] heard \"" + p_text + "\": " + String(choice_name(cmd.choice)) : "[lobby] command: " + String(choice_name(cmd.choice)));
 	std::string err;
 	if (!choose(cmd.choice, cmd.name, err)) {
 		if (links.status) {

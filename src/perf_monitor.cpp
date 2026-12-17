@@ -337,6 +337,76 @@ json PerfMonitor::summary(double p_seconds) const {
 	return f;
 }
 
+const PerfMonitor::Sample *PerfMonitor::last_sample() const {
+	return samples.empty() ? nullptr : &samples.back();
+}
+
+json PerfMonitor::log_sample(double p_seconds) const {
+	std::vector<const Sample *> w = window(p_seconds);
+	const double target = s.target_fps ? s.target_fps() : 60.0;
+	const double budget = 1000.0 / target;
+	json out = frame_stats(w, budget);
+	out.erase("worst_seconds_ago");
+	out["target_fps"] = target;
+	out["frames"] = w.size();
+	double process = 0, physics = 0, app = 0, beh = 0, rcpu = 0, gpu = 0, draws = 0, prims = 0, objs = 0;
+	int gpu_n = 0, hitches = 0;
+	for (const Sample *x : w) {
+		process += x->process_ms;
+		physics += x->physics_ms;
+		app += std::max(0.0f, x->app_ms - x->behaviors_ms);
+		beh += x->behaviors_ms;
+		rcpu += x->render_cpu_ms;
+		if (x->gpu_ms > 0.0f) {
+			gpu += x->gpu_ms;
+			gpu_n++;
+		}
+		draws += x->draw_calls;
+		prims += x->primitives;
+		objs += x->visible_objects;
+		if (x->frame_ms > budget * 1.5) {
+			hitches++;
+		}
+	}
+	const double n = std::max<size_t>(1, w.size());
+	out["cpu_ms_avg"] = { { "behaviors", r2(beh / n) }, { "other_scripts", r2(std::max(0.0, process - app - beh) / n) },
+		{ "app", r2(app / n) }, { "physics", r2(physics / n) }, { "render", r2(rcpu / n) } };
+	if (gpu_n) {
+		out["gpu_ms_avg"] = r2(gpu / gpu_n);
+	}
+	out["draw_calls"] = (int64_t)(draws / n);
+	out["triangles"] = (int64_t)(prims / n);
+	out["objects_drawn"] = (int64_t)(objs / n);
+	out["hitches"] = hitches;
+	if (w.size() >= 2) {
+		out["shader_compiles"] = w.back()->pipelines >= w.front()->pipelines ? w.back()->pipelines - w.front()->pipelines : 0;
+	}
+	if (!w.empty()) {
+		out["nodes"] = w.back()->nodes;
+		out["active_bodies"] = w.back()->active_bodies;
+		out["orphan_nodes"] = w.back()->orphans;
+	}
+	Performance *p = Performance::get_singleton();
+	out["video_mem_mb"] = r1(p->get_monitor(Performance::RENDER_VIDEO_MEM_USED) / 1048576.0);
+	out["quality"] = s.quality ? s.quality() : std::string();
+	out["foveation"] = s.foveation ? s.foveation() : std::string();
+	if (s.behaviors) {
+		json all = s.behaviors->tick_profile(p_seconds);
+		out["behaviors"] = all.size();
+		json top = json::array();
+		for (const json &b : all) {
+			if (top.size() >= 3 || b.value("ms_per_s", 0.0) < 0.05) {
+				break;
+			}
+			top.push_back({ { "behavior_id", b["behavior_id"] }, { "script", b["script"] }, { "ms_per_s", b["ms_per_s"] }, { "max_ms", b["max_ms"] } });
+		}
+		if (!top.empty()) {
+			out["top_behaviors"] = top;
+		}
+	}
+	return out;
+}
+
 json PerfMonitor::report(double p_seconds, int p_top) const {
 	std::vector<const Sample *> w = window(p_seconds);
 	const double target = s.target_fps ? s.target_fps() : 60.0;

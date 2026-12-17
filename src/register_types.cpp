@@ -2,6 +2,7 @@
 
 #include "behavior.h"
 #include "behavior_host.h"
+#include "devlog_godot.h"
 #include "prefabs.h"
 #include "wordspace.h"
 
@@ -18,6 +19,7 @@ void initialize_wordspace_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_INTERNAL_CLASS(BehaviorTask);
 	GDREGISTER_CLASS(Behavior);
 	GDREGISTER_CLASS(BehaviorErrorLogger);
+	GDREGISTER_INTERNAL_CLASS(DevLogLogger);
 	GDREGISTER_CLASS(Prefab);
 	GDREGISTER_CLASS(PrefabPushButton);
 	GDREGISTER_CLASS(PrefabToggle);
