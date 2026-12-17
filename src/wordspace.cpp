@@ -73,7 +73,7 @@ int parse_foveation_speech(const std::string &p_text) {
 	if (w.empty() || w.size() > 8) {
 		return -1;
 	}
-	bool fov = false, rendering = false;
+	bool fov = false, rendering = false, misheard = false;
 	for (const std::string &x : w) {
 		rendering |= x == "rendering";
 		bool fo = x.rfind("fo", 0) == 0 || x.rfind("pho", 0) == 0 || x.rfind("fe", 0) == 0;
@@ -83,9 +83,10 @@ int parse_foveation_speech(const std::string &p_text) {
 			fov = true;
 		}
 		if (fo && x.size() >= 6 && x.substr(x.size() - 3) == "ted") {
-			fov |= true; // "phogated", "fovated" next to "rendering" below
+			misheard = true; // "phogated", "fovated": only with "rendering" ("forested hill" is not it)
 		}
 	}
+	fov |= misheard && rendering;
 	if (!fov) {
 		return -1;
 	}
