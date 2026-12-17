@@ -156,6 +156,8 @@ void Wordspace::_ready() {
 			mcp_port = a.substr(7).to_int(); // MCP server port, default 7878
 		} else if (a.begins_with("--graphics=")) {
 			graphics_arg = a.substr(11);
+		} else if (a.begins_with("--foveation=")) {
+			foveation_arg = a.substr(12); // eye|fixed|off (headset only)
 		} else if (a.begins_with("--say=")) {
 			pending_say = a.substr(6); // test request, pointed from the camera
 		}
@@ -214,6 +216,7 @@ void Wordspace::_ready() {
 		ps.mcp = &mcp;
 		ps.target_fps = [this]() { return graphics.target_fps(); };
 		ps.quality = [this]() { return std::string(wordspace::Graphics::name(graphics.level())); };
+		ps.foveation = [this]() { return std::string(wordspace::Graphics::foveation_name(graphics.foveation_mode())); };
 		ps.xr = xr_active;
 		perf.setup(ps);
 	}
@@ -576,7 +579,7 @@ void Wordspace::build_world() {
 	sky_mat->set_sky_horizon_color(Color(0.66, 0.74, 0.86));
 	sky_mat->set_ground_horizon_color(Color(0.66, 0.74, 0.86));
 	sky_mat->set_ground_bottom_color(Color(0.18, 0.17, 0.16));
-	graphics.setup(get_viewport(), env.ptr(), sun, xr_active, graphics_arg);
+	graphics.setup(get_viewport(), env.ptr(), sun, xr_active, graphics_arg, foveation_arg);
 
 	StaticBody3D *floor = memnew(StaticBody3D);
 	floor->set_name("floor");
@@ -1314,10 +1317,13 @@ json Wordspace::tool_definitions() const {
 			{ { "name", "set_graphics_quality" },
 					{ "description", "Set the rendering quality. 'max' (on a PC): global illumination, reflections, volumetric fog, soft 8k shadows, MSAA 4x. "
 									 "'balanced': ambient occlusion, glow, soft shadows. 'performance': the lightest. Use when the user asks for "
-									 "e.g. \"max graphics\" or \"performance mode\", or when get_performance shows the frame rate below target." },
+									 "e.g. \"max graphics\" or \"performance mode\", or when get_performance shows the frame rate below target. "
+									 "Optional foveation (headset only, on by default as 'eye'): 'eye' renders where the user looks at full detail "
+									 "and the periphery lighter (falls back to 'fixed' without eye tracking), 'fixed' keeps a wide sharp centre, "
+									 "'off' renders everything at full detail. Only turn it off if the user sees blurry edges." },
 					{ "inputSchema", { { "type", "object" },
-											 { "properties", { { "level", { { "type", "string" }, { "enum", { "max", "balanced", "performance" } } } } } },
-											 { "required", json::array({ "level" }) } } } },
+											 { "properties", { { "level", { { "type", "string" }, { "enum", { "max", "balanced", "performance" } } } },
+													 { "foveation", { { "type", "string" }, { "enum", { "eye", "fixed", "off" } } } } } } } } },
 			{ { "name", "set_voice_quality" },
 					{ "description", "Switch between the 'good' voice (a high-quality voice) and the 'performance' voice (lighter), "
 									 "e.g. when the user says \"good voice\" or \"performance voice\"." },
@@ -1462,8 +1468,20 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 		return { out, false };
 	}
 	if (p_name == "set_graphics_quality") {
+		std::string level = p_args.value("level", std::string());
+		std::string fov = p_args.value("foveation", std::string());
+		wordspace::Graphics::Foveation f;
+		if (!fov.empty()) {
+			if (!wordspace::Graphics::parse_foveation(fov, f)) {
+				return { "foveation must be eye, fixed or off", true };
+			}
+			graphics.set_foveation(f, "set_graphics_quality");
+		}
+		if (level.empty() && !fov.empty()) {
+			return { graphics.status(), false };
+		}
 		wordspace::Graphics::Level l;
-		if (!wordspace::Graphics::parse(p_args.value("level", std::string()), l)) {
+		if (!wordspace::Graphics::parse(level, l)) {
 			return { "level must be max, balanced or performance", true };
 		}
 		graphics.apply(l, "set_graphics_quality");
