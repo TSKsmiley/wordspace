@@ -287,30 +287,53 @@ void Wordspace::setup_lobby(const PackedStringArray &p_args) {
 	ls.stop_tutorial = [this]() { tutorial.stop(); };
 	ls.quit = [this]() { get_tree()->quit(); };
 	// World save/load (world_save.cpp).
-	ls.slots.has_last = [this]() { return world_tools.has_autosave(); };
-	ls.slots.last_label = [this]() {
-		json info = world_tools.autosave_info();
+	// "saved 2 h ago" from a meta.json saved_at (local time; compared with local now so time zones cancel out).
+	auto saved_ago = [](const std::string &p_saved) {
+		if (p_saved.empty()) {
+			return String();
+		}
+		Time *tm = Time::get_singleton();
+		int64_t ago = tm->get_unix_time_from_datetime_string(tm->get_datetime_string_from_system(false, true)) - tm->get_unix_time_from_datetime_string(to_godot(p_saved));
+		return ago < 90 ? String("saved just now") : ago < 5400 ? vformat("saved %d min ago", (int)(ago / 60)) : ago < 129600 ? vformat("saved %d h ago", (int)(ago / 3600)) : vformat("saved %d days ago", (int)(ago / 86400));
+	};
+	auto objects_text = [](int n) { return vformat("%d object%s", n, n == 1 ? "" : "s"); };
+	ls.slots.has_last = [this]() { return world_tools.has_last_world(); };
+	ls.slots.last_label = [this, saved_ago, objects_text]() {
+		json info = world_tools.last_world_info();
 		if (!info.is_object()) {
 			return String("Your last world.");
 		}
-		String name = to_godot(info.value("world_name", std::string()));
+		String name = to_godot(info.value("name", std::string()));
 		String label = name.is_empty() ? String("Your last world") : name;
-		Time *tm = Time::get_singleton();
-		String saved = to_godot(info.value("saved_at", std::string()));
-		if (!saved.is_empty()) {
-			// saved_at is local time; compare with local now so time zones cancel out.
-			int64_t ago = tm->get_unix_time_from_datetime_string(tm->get_datetime_string_from_system(false, true)) - tm->get_unix_time_from_datetime_string(saved);
-			String when = ago < 90 ? String("just now") : ago < 5400 ? vformat("%d min ago", (int)(ago / 60)) : ago < 129600 ? vformat("%d h ago", (int)(ago / 3600)) : vformat("%d days ago", (int)(ago / 86400));
-			label += ", saved " + when;
+		String when = saved_ago(info.value("saved_at", std::string()));
+		if (!when.is_empty()) {
+			label += ", " + when;
 		}
-		int n = info.value("objects", 0);
-		return label + vformat(".\n%d object%s.", n, n == 1 ? "" : "s");
+		return label + ".\n" + objects_text(info.value("objects", 0)) + ".";
 	};
-	ls.slots.load_last = [this](std::string &err) { return world_tools.load_autosave(err); };
+	ls.slots.load_last = [this](std::string &err) { return world_tools.load_last_world(err); };
 	ls.slots.start_new = [this](const String &name, std::string &) {
 		world_tools.start_new_world(to_std(name));
 		return true;
 	};
+	ls.slots.list = [this, saved_ago, objects_text]() {
+		std::vector<wordspace::WorldEntry> out;
+		for (const json &w : world_tools.saved_worlds()) {
+			wordspace::WorldEntry e;
+			e.slug = to_godot(w.value("slug", std::string()));
+			e.name = to_godot(w.value("name", std::string()));
+			String when = saved_ago(w.value("saved_at", std::string()));
+			e.detail = (when.is_empty() ? String() : when + "\n") + objects_text(w.value("objects", 0));
+			out.push_back(e);
+		}
+		return out;
+	};
+	ls.slots.open = [this](const String &slug, std::string &err) { return world_tools.open_world(to_std(slug), err); };
+	ls.slots.find = [this](const String &name, std::string &err) {
+		std::string slug = world_tools.find_world(to_std(name), err);
+		return slug.empty() || slug[0] == '_' ? String() : to_godot(slug);
+	};
+	ls.slots.current_name = [this]() { return to_godot(world_tools.world_name()); };
 	ls.slots.save_current = [this](std::string &err) { return world_tools.save_autosave_now(err); };
 	ls.slots.set_saving = [this](bool on) { world_tools.set_saving_enabled(on); };
 	lobby.setup(ls);

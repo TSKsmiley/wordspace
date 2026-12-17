@@ -1,8 +1,9 @@
-// The lobby: the first thing you see when Wordspace starts. Four choices,
-// Continue (the last world), New (an empty world), Tutorial and Exit, as big
+// The lobby: the first thing you see when Wordspace starts. Five choices,
+// Continue (the world played last), Worlds (every saved world, to pick one),
+// New (an empty world in a new slot), Tutorial and Exit, as big
 // cards you point at and click, with a real push button on a pedestal in
 // front of each one to poke in VR, and the same choices by voice ("continue",
-// "new world called castle", "tutorial", "exit"). Saying "lobby" or "main
+// "new world called castle", "open castle", "tutorial", "exit"). Saying "lobby" or "main
 // menu" in a world brings you back here.
 //
 // The lobby's nodes live under their own "Lobby" node, never under Objects, so
@@ -17,6 +18,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 
 #include <nlohmann/json.hpp>
 
@@ -41,6 +43,13 @@ using godot::Transform3D;
 using godot::Vector2;
 using godot::Vector3;
 
+// One saved world, for the Worlds page.
+struct WorldEntry {
+	String slug; // its save slot
+	String name;
+	String detail; // e.g. "saved 2 h ago\n12 objects"
+};
+
 // What the lobby needs from world save/load. Each hook may be left empty: the
 // lobby then falls back to the world in memory (Continue shows the world you
 // left this session, New clears Objects).
@@ -51,6 +60,10 @@ struct WorldSlots {
 	std::function<bool(const String &, std::string &)> start_new; // fresh empty world, name may be empty
 	std::function<bool(std::string &)> save_current; // save before going back to the lobby
 	std::function<void(bool)> set_saving; // off while the lobby shows, so it never autosaves over the last world
+	std::function<std::vector<WorldEntry>()> list; // saved worlds, the one played last first
+	std::function<bool(const String &, std::string &)> open; // open the world in this slot
+	std::function<String(const String &, std::string &)> find; // spoken name -> slot ("" + error if none)
+	std::function<String()> current_name; // the open world's name (a new world gets "World 2" and so on)
 };
 
 // One clickable card: a panel with a coloured accent, title and subtitle,
@@ -96,11 +109,15 @@ enum class LobbyChoice {
 	Tutorial,
 	Exit,
 	Lobby, // back to the lobby from a world
+	Worlds, // the page of saved worlds
+	Open, // one saved world, by name ("open castle")
+	Back, // from the Worlds page to the main cards
+	More, // next page of worlds
 };
 
 struct LobbyCommand {
 	LobbyChoice choice = LobbyChoice::None;
-	String name; // for New: "new world called castle" -> "castle"
+	String name; // for New: "new world called castle" -> "castle"; for Open: "open castle" -> "castle"
 };
 
 // Reads a short spoken command. In the lobby every choice counts; in a world only
@@ -138,16 +155,26 @@ public:
 	// Does what a card or command asks. Returns false (and sets r_error) if it can't.
 	bool choose(LobbyChoice p_choice, const String &p_name, std::string &r_error);
 	nlohmann::json state() const;
+	bool lobby_sky_intact() const;
 	// --test-tools: test_lobby {action: "state" | "press" | "say" | "click", option, text}
 	ToolResult test_tool(const nlohmann::json &p_args);
 
 	String world_name() const { return current_world; }
+	static constexpr int WORLDS_PER_PAGE = 6;
 
 private:
 	void build();
+	void build_menu_cards();
+	void build_worlds_cards();
+	void rebuild_cards(); // for the current page
+	bool activate(const String &p_card_id, std::string &r_error); // a card was clicked or poked
+	bool open_slot(const String &p_slug, const String &p_name, std::string &r_error);
 	void teardown();
 	void refresh_cards();
 	void set_world_visible(bool p_visible);
+	// Loads copy the saved sky into the live WorldEnvironment's Environment, so the world's
+	// own Environment must be back in it first (or the lobby's night sky gets overwritten).
+	void use_environment(bool p_lobby);
 	void start_fade(std::function<void()> p_mid);
 	void update_fade(double p_delta);
 	void update_ambient(double p_delta);
@@ -155,7 +182,11 @@ private:
 
 	Setup links;
 	Node3D *root = nullptr; // "Lobby" while shown
+	Node3D *cards_root = nullptr; // the cards of the current page, rebuilt when the page changes
 	MenuCards cards;
+	bool worlds_page = false; // showing the saved worlds instead of the main cards
+	int worlds_offset = 0; // first world shown
+	std::vector<WorldEntry> world_list; // as last listed
 	// The world's scenery (sky, sun, floor) is found afresh each time, because loading a
 	// world replaces those nodes. Hidden nodes are kept by id and only restored if they still exist.
 	godot::ObjectID world_env_id;

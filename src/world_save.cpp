@@ -9,8 +9,12 @@
 //   behaviors/*.gd  copies of the behavior scripts
 //   meta.json       {name, saved_at, objects, behaviors, world_name}
 //   CLAUDE.md       Claude's notes on this world (world_notes), when it wrote any
-// "_autosave" is written every 30 s when something changed and on exit, and is
-// loaded on the next launch.
+// Every world has its own slot: the current world is saved into it every 30 s when
+// something changed, when going back to the lobby and on exit. last_world.txt names
+// the slot played last (the lobby's Continue, and --no-lobby launches). Slots whose
+// name starts with "_" are hidden from the lobby; _backup/ keeps copies that a
+// migration replaced. Before 0.2.0 there was one "_autosave" slot: it is moved into
+// its world's slot on launch (see migrate_old_autosave), never deleted.
 #include "world_tools.h"
 
 #include "json_util.h"
@@ -40,7 +44,9 @@ namespace wordspace {
 
 namespace {
 
-const char *AUTOSAVE = "_autosave";
+const char *OLD_AUTOSAVE = "_autosave"; // the single autosave before per-world slots
+const char *BACKUP_DIR = "_backup";
+const char *LAST_FILE = "last_world.txt";
 const char *SCENERY_META = "wordspace_scenery";
 const char *NOTES_FILE = "CLAUDE.md"; // Claude's notes on the world (world_notes)
 
@@ -65,10 +71,23 @@ std::string slugify(const std::string &p_name) {
 }
 
 std::string special_name(const std::string &slug) {
-	if (slug == AUTOSAVE) return "last session";
+	if (slug == OLD_AUTOSAVE) return "last session";
 	if (slug == "_before-load") return "before load";
 	if (slug == "_before-new") return "before new";
 	return slug;
+}
+
+bool hidden_slot(const std::string &p_slug) {
+	return p_slug.empty() || p_slug[0] == '_' || p_slug[0] == '.';
+}
+
+// "2026-12-17 15:03:01" -> "2026-12-17-15-03-01", for backup folder names.
+std::string file_stamp() {
+	std::string t = to_std(Time::get_singleton()->get_datetime_string_from_system(false, true));
+	for (char &c : t) {
+		if (c == ' ' || c == ':') c = '-';
+	}
+	return t;
 }
 
 void rm_rf(const String &p_dir) {
@@ -252,7 +271,8 @@ void WorldTools::setup(const Setup &p_setup) {
 	std::signal(SIGINT, on_quit_signal);
 	if (!s.saves_dir.is_empty()) {
 		DirAccess::make_dir_recursive_absolute(s.saves_dir);
-		restore_pending = s.restore_last && FileAccess::file_exists(s.saves_dir.path_join(AUTOSAVE).path_join("meta.json"));
+		migrate_old_autosave();
+		restore_pending = s.restore_last && has_last_world();
 	}
 	tidy_names(s.root); // names change once on the first tool call otherwise
 	saved_signature = world_signature(); // the starting world counts as saved
@@ -468,8 +488,28 @@ void WorldTools::clear_world(bool p_scenery) {
 	}
 }
 
+// "castle two" -> "castle-2", as speech recognition writes numbers either way.
+static std::string spoken_numbers_slug(const std::string &p_slug) {
+	static const char *nums[] = { "zero", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten" };
+	std::string out, part;
+	auto flush = [&]() {
+		for (int i = 0; i <= 10; i++) {
+			if (part == nums[i]) part = std::to_string(i);
+		}
+		out += (out.empty() || part.empty() ? "" : "-") + part;
+		part.clear();
+	};
+	for (char c : p_slug) {
+		if (c == '-') flush();
+		else part += c;
+	}
+	flush();
+	return out;
+}
+
 std::string WorldTools::find_save(const std::string &p_name, std::string &r_error) const {
 	std::string want = slugify(p_name);
+	std::string want_digits = spoken_numbers_slug(want);
 	std::vector<std::pair<std::string, std::string>> all; // slug, display
 	for (const String &d : DirAccess::get_directories_at(s.saves_dir)) {
 		std::string slug = to_std(d);
@@ -478,7 +518,7 @@ std::string WorldTools::find_save(const std::string &p_name, std::string &r_erro
 			continue;
 		}
 		std::string display = slug[0] == '_' ? special_name(slug) : meta.value("name", slug);
-		if (slug == want || slugify(display) == want) {
+		if (slug == want || slugify(display) == want || slug == want_digits || slugify(display) == want_digits) {
 			return slug;
 		}
 		all.push_back({ slug, display });
@@ -541,10 +581,10 @@ ToolResult WorldTools::save_world(const json &a) {
 	json info;
 	std::string e;
 	current_world = name;
-	if (!write_save(slug, name, info, e)) {
+	current_slug = slug; // from now on this world autosaves under the new name
+	if (!save_into_slot(info, e)) {
 		return fail(e);
 	}
-	saved_signature = world_signature();
 	log("world_saved", { { "name", name } });
 	info["saved"] = true;
 	return { info, false };
@@ -556,23 +596,29 @@ ToolResult WorldTools::load_world(const json &a) {
 	if (slug.empty()) {
 		return fail(e);
 	}
-	json keep;
-	if (slug != "_before-load" && s.objects && s.objects->get_child_count() > 0) {
+	// The current world goes into its own slot first, so nothing is lost.
+	std::string previous;
+	if (saving_enabled && world_signature() != saved_signature && slug != current_slug) {
+		json keep;
 		std::string ignored;
-		write_save("_before-load", "before load", keep, ignored);
+		if (save_into_slot(keep, ignored)) {
+			previous = current_world;
+		}
 	}
 	json info;
-	if (!read_save(slug, info, e)) {
+	if (!open_slot(slug, info, e)) {
 		return fail(e);
 	}
-	current_world = slug[0] == '_' ? info.value("world_name", std::string()) : info.value("name", slug);
-	saved_signature = world_signature();
 	log("world_loaded", { { "name", current_world } });
 	info["loaded"] = current_world.empty() ? special_name(slug) : current_world;
+	if (!previous.empty()) {
+		info["saved_previous_as"] = previous;
+	}
 	return { info, false };
 }
 
-void WorldTools::start_new_world(const std::string &p_name) {
+std::string WorldTools::start_new_world(const std::string &p_name) {
+	std::string name = unique_world_name(p_name);
 	clear_world(true);
 	Node *fresh = memnew(Node);
 	for (Node *b : blank_scenery) {
@@ -585,48 +631,203 @@ void WorldTools::start_new_world(const std::string &p_name) {
 	blend_floor_into_sky();
 	notes.clear();
 	notes_unseen = false;
-	current_world = p_name;
+	current_world = name;
+	current_slug = slugify(name);
 	restore_pending = false;
-	saved_signature = world_signature();
-	log("world_new", { { "name", p_name } });
+	saved_signature = world_signature(); // an empty world is first saved once something is in it
+	log("world_new", { { "name", name } });
+	return name;
 }
 
 ToolResult WorldTools::new_world(const json &a) {
-	if (s.objects && s.objects->get_child_count() > 0) {
+	json out = { { "new_world", true } };
+	if (saving_enabled && world_signature() != saved_signature) {
 		json keep;
-		std::string ignored;
-		write_save("_before-new", "before new", keep, ignored);
+		std::string e;
+		if (!save_into_slot(keep, e)) {
+			return fail("could not save the current world first: " + e);
+		}
+		out["saved_previous_as"] = current_world;
+	} else if (!current_world.empty()) {
+		out["previous_world"] = current_world;
 	}
-	start_new_world(a.value("name", json()).is_string() ? a["name"].get<std::string>() : std::string());
-	return { { { "new_world", true }, { "kept_previous_as", "before new" } }, false };
+	out["name"] = start_new_world(a.value("name", json()).is_string() ? a["name"].get<std::string>() : std::string());
+	return { out, false };
 }
 
-bool WorldTools::has_autosave() const {
-	return !s.saves_dir.is_empty() && FileAccess::file_exists(s.saves_dir.path_join(AUTOSAVE).path_join("meta.json"));
+// ---------------------------------------------------------------- slots
+
+std::string WorldTools::unique_world_name(const std::string &p_base) const {
+	auto taken = [&](const std::string &n) {
+		std::string slug = slugify(n);
+		return slug.empty() || (!s.saves_dir.is_empty() && DirAccess::dir_exists_absolute(s.saves_dir.path_join(to_godot(slug))));
+	};
+	std::string base = p_base;
+	while (!base.empty() && std::isspace((unsigned char)base.back())) base.pop_back();
+	while (!base.empty() && std::isspace((unsigned char)base.front())) base.erase(0, 1);
+	if (slugify(base).empty()) {
+		for (int i = 1;; i++) {
+			std::string n = "World " + std::to_string(i);
+			if (!taken(n)) return n;
+		}
+	}
+	if (!taken(base)) {
+		return base;
+	}
+	for (int i = 2;; i++) {
+		std::string n = base + " " + std::to_string(i);
+		if (!taken(n)) return n;
+	}
 }
 
-json WorldTools::autosave_info() const {
-	if (!has_autosave()) {
-		return nullptr;
+bool WorldTools::save_into_slot(json &r_info, std::string &r_error) {
+	if (current_slug.empty()) {
+		// No slot yet: an unnamed world (it becomes "World 2" and so on).
+		current_world = unique_world_name(current_world);
+		current_slug = slugify(current_world);
 	}
-	json meta = read_json(s.saves_dir.path_join(AUTOSAVE).path_join("meta.json"));
-	if (!meta.is_object()) {
-		return nullptr;
-	}
-	return { { "world_name", meta.value("world_name", std::string()) }, { "saved_at", meta.value("saved_at", std::string()) },
-		{ "objects", meta.value("objects", 0) } };
-}
-
-bool WorldTools::load_autosave(std::string &r_error) {
-	json info;
-	if (!read_save(AUTOSAVE, info, r_error)) {
+	if (!write_save(current_slug, current_world, r_info, r_error)) {
 		return false;
 	}
-	current_world = info.value("world_name", std::string());
+	saved_signature = world_signature();
+	autosave_timer = 0.0;
+	remember_last(current_slug);
+	return true;
+}
+
+void WorldTools::remember_last(const std::string &p_slug) const {
+	if (!s.saves_dir.is_empty() && !hidden_slot(p_slug)) {
+		write_text(s.saves_dir.path_join(LAST_FILE), p_slug + "\n");
+	}
+}
+
+json WorldTools::saved_worlds() const {
+	json out = json::array();
+	if (s.saves_dir.is_empty() || !DirAccess::dir_exists_absolute(s.saves_dir)) {
+		return out;
+	}
+	for (const String &d : DirAccess::get_directories_at(s.saves_dir)) {
+		std::string slug = to_std(d);
+		if (hidden_slot(slug)) {
+			continue;
+		}
+		json meta = read_json(s.saves_dir.path_join(d).path_join("meta.json"));
+		if (!meta.is_object()) {
+			continue;
+		}
+		out.push_back({ { "slug", slug }, { "name", meta.value("name", slug) }, { "saved_at", meta.value("saved_at", std::string()) },
+				{ "objects", meta.value("objects", 0) } });
+	}
+	std::string last;
+	if (FileAccess::file_exists(s.saves_dir.path_join(LAST_FILE))) {
+		last = to_std(FileAccess::get_file_as_string(s.saves_dir.path_join(LAST_FILE)).strip_edges());
+	}
+	// The world played last first, then the newest.
+	std::sort(out.begin(), out.end(), [&](const json &x, const json &y) {
+		bool lx = x["slug"] == last, ly = y["slug"] == last;
+		if (lx != ly) return lx;
+		return x["saved_at"].get<std::string>() > y["saved_at"].get<std::string>();
+	});
+	return out;
+}
+
+std::string WorldTools::last_slug() const {
+	json all = saved_worlds();
+	return all.empty() ? std::string() : all[0]["slug"].get<std::string>();
+}
+
+bool WorldTools::has_last_world() const {
+	return !last_slug().empty();
+}
+
+json WorldTools::last_world_info() const {
+	json all = saved_worlds();
+	return all.empty() ? json(nullptr) : all[0];
+}
+
+bool WorldTools::open_slot(const std::string &p_slug, json &r_info, std::string &r_error) {
+	if (!read_save(p_slug, r_info, r_error)) {
+		return false;
+	}
+	if (hidden_slot(p_slug)) {
+		// "before load" and the like go back into the slot of the world they were copied from.
+		current_world = r_info.value("world_name", std::string());
+		current_slug = slugify(current_world);
+	} else {
+		current_world = r_info.value("name", p_slug);
+		current_slug = p_slug;
+		remember_last(p_slug);
+	}
 	restore_pending = false;
 	saved_signature = world_signature();
+	return true;
+}
+
+bool WorldTools::open_world(const std::string &p_slug, std::string &r_error) {
+	json info;
+	if (!open_slot(p_slug, info, r_error)) {
+		return false;
+	}
+	log("world_loaded", { { "name", current_world } });
+	return true;
+}
+
+bool WorldTools::load_last_world(std::string &r_error) {
+	std::string slug = last_slug();
+	if (slug.empty()) {
+		r_error = "there is no saved world yet";
+		return false;
+	}
+	json info;
+	if (!open_slot(slug, info, r_error)) {
+		return false;
+	}
 	log("world_restored", { { "name", current_world } });
 	return true;
+}
+
+// Before per-world slots the last session was always saved as "_autosave". Move it
+// into the slot of the world it holds; if that slot was saved later, keep the slot.
+// Whatever is replaced goes to _backup/, so no world is ever deleted.
+void WorldTools::migrate_old_autosave() {
+	String old = s.saves_dir.path_join(OLD_AUTOSAVE);
+	json meta = read_json(old.path_join("meta.json"));
+	if (!meta.is_object()) {
+		return;
+	}
+	String backups = s.saves_dir.path_join(BACKUP_DIR);
+	DirAccess::make_dir_recursive_absolute(backups);
+	std::string name = meta.value("world_name", std::string());
+	if (slugify(name).empty()) {
+		name = unique_world_name("");
+	}
+	std::string slug = slugify(name);
+	String slot = s.saves_dir.path_join(to_godot(slug));
+	json existing = read_json(slot.path_join("meta.json"));
+	std::string stamp = file_stamp();
+	bool use_old = !existing.is_object() || meta.value("saved_at", std::string()) >= existing.value("saved_at", std::string());
+	if (use_old) {
+		if (DirAccess::dir_exists_absolute(slot) &&
+				DirAccess::rename_absolute(slot, backups.path_join(to_godot(slug + "-" + stamp))) != OK) {
+			UtilityFunctions::push_warning("[wordspace] Could not move " + to_godot(slug) + " aside; keeping the old autosave as it is");
+			return;
+		}
+		if (DirAccess::rename_absolute(old, slot) != OK) {
+			UtilityFunctions::push_warning("[wordspace] Could not move the old autosave into " + to_godot(slug));
+			return;
+		}
+		meta["name"] = name;
+		meta["world_name"] = name;
+		write_text(slot.path_join("meta.json"), meta.dump(1));
+	} else if (DirAccess::rename_absolute(old, backups.path_join(to_godot(std::string("_autosave-") + stamp))) != OK) {
+		UtilityFunctions::push_warning("[wordspace] Could not move the old autosave into _backup");
+		return;
+	}
+	if (!FileAccess::file_exists(s.saves_dir.path_join(LAST_FILE))) {
+		remember_last(slug);
+	}
+	UtilityFunctions::print("[wordspace] Moved the last session into its own world: " + to_godot(name) +
+			(use_old ? String() : String(" (that world's own save was newer; the old autosave is in saves/_backup)")));
 }
 
 ToolResult WorldTools::list_worlds(const json &) {
@@ -659,12 +860,9 @@ void WorldTools::autosave_tick(double p_delta) {
 	if (restore_pending) {
 		// First frame: bring back the last session.
 		restore_pending = false;
-		json info;
 		std::string e;
-		if (read_save(AUTOSAVE, info, e)) {
-			current_world = info.value("world_name", std::string());
-			UtilityFunctions::print(vformat("[wordspace] Restored the last session (%d objects)", (int)info.value("objects", 0)));
-			log("world_restored", { { "name", current_world } });
+		if (load_last_world(e)) {
+			UtilityFunctions::print("[wordspace] Restored the last world: " + to_godot(current_world));
 		} else {
 			UtilityFunctions::push_warning("[wordspace] Could not restore the last session: " + to_godot(e));
 		}
@@ -682,9 +880,7 @@ void WorldTools::autosave_tick(double p_delta) {
 	}
 	json info;
 	std::string e;
-	if (write_save(AUTOSAVE, "last session", info, e)) {
-		saved_signature = sig;
-	} else {
+	if (!save_into_slot(info, e)) {
 		UtilityFunctions::push_warning("[wordspace] Autosave failed: " + to_godot(e));
 	}
 }
@@ -694,12 +890,7 @@ bool WorldTools::save_autosave_now(std::string &r_error) {
 		return true; // nothing to save
 	}
 	json info;
-	if (!write_save(AUTOSAVE, "last session", info, r_error)) {
-		return false;
-	}
-	saved_signature = world_signature();
-	autosave_timer = 0.0;
-	return true;
+	return save_into_slot(info, r_error);
 }
 
 void WorldTools::on_exit() {
@@ -712,8 +903,8 @@ void WorldTools::on_exit() {
 	exited = true;
 	json info;
 	std::string e;
-	if (write_save(AUTOSAVE, "last session", info, e)) {
-		UtilityFunctions::print(vformat("[wordspace] Saved the world for next time (%d objects)", (int)info.value("objects", 0)));
+	if (save_into_slot(info, e)) {
+		UtilityFunctions::print(vformat("[wordspace] Saved %s for next time (%d objects)", to_godot(current_world), (int)info.value("objects", 0)));
 	} else {
 		UtilityFunctions::print("[wordspace] Saving on exit failed: " + to_godot(e));
 	}

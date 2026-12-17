@@ -121,7 +121,8 @@ try:
     # ---- the lobby at startup
     s = lobby()
     check(s["active"], "lobby is shown at startup", s)
-    check([c["id"] for c in s["cards"]] == ["continue", "new", "tutorial", "exit"], "four cards in order", s)
+    check([c["id"] for c in s["cards"]] == ["continue", "worlds", "new", "tutorial", "exit"], "five cards in order", s)
+    check(not s["cards"][1]["enabled"] and "No saved worlds" in s["cards"][1]["subtitle"], "Worlds is disabled with no saved world", s)
     check(not s["can_continue"] and not s["cards"][0]["enabled"], "Continue is disabled with no saved world", s)
     check("No saved world" in s["cards"][0]["subtitle"], "Continue says there is no saved world", s)
     check(not s["world_visible"], "the world is hidden behind the lobby", s)
@@ -138,6 +139,10 @@ try:
         ("Thank you.", True, "none", ""), ("lobby", False, "lobby", ""), ("Go back to the lobby.", False, "lobby", ""),
         ("main menu", False, "lobby", ""), ("build a lobby with a desk", False, "none", ""),
         ("continue", False, "none", ""), ("make a red cube", False, "none", ""),
+        ("open castle", True, "open", "castle"), ("Load the Tower and Car.", True, "open", "tower and car"),
+        ("load my last world", True, "continue", ""), ("load", True, "continue", ""), ("open", True, "worlds", ""),
+        ("show my worlds", True, "worlds", ""), ("saved worlds", True, "worlds", ""), ("how do I play", True, "tutorial", ""),
+        ("open castle", False, "none", ""),
     ]
     for text, in_lobby, want, name in cases:
         r = lobby("parse", text=text, in_lobby=in_lobby)
@@ -277,6 +282,82 @@ try:
     check(s and s["active"] and not tut()["active"], "saying 'lobby' ends the tutorial and opens the lobby", [s, tut()])
     check(s and "castle" in s["cards"][0]["subtitle"], "the tutorial did not replace the last world", s)
 
+    # ---- more than one world: New never replaces another world
+    def enter_and_wait(**kw):
+        return wait_for(lambda: (lambda x: x if not x["active"] and not x["fading"] else None)(lobby()))
+
+    def lobby_and_wait():
+        lobby("say", text="lobby")
+        return wait_for(lambda: (lambda x: x if x["active"] and not x["fading"] else None)(lobby()))
+
+    lobby("say", text="new world")
+    s = enter_and_wait()
+    check(s and s["world"] == "World 1", "an unnamed new world is called World 1", s)
+    tool("spawn_cube", position=[0, 0.15, -1.2], color="blue")
+    tool("spawn_cube", position=[0.4, 0.15, -1.2], color="green")
+    s = lobby_and_wait()
+    check(s and "World 1" in s["cards"][0]["subtitle"], "Continue now opens World 1", s)
+    check(s and s["cards"][1]["enabled"] and "2 saved worlds" in s["cards"][1]["subtitle"], "Worlds lists two saved worlds", s)
+    lobby("say", text="new world called castle")
+    s = enter_and_wait()
+    check(s and s["world"] == "castle 2", "a taken name gets a number (castle 2)", s)
+    tool("spawn_cube", position=[0, 0.15, -1.0], color="red")
+    s = lobby_and_wait()
+    saves = os.path.join(tmp, "godot", "app_userdata", "Wordspace", "saves")
+    slots = sorted(d for d in os.listdir(saves) if not d.startswith(("_", ".")) and os.path.isdir(os.path.join(saves, d)))
+    check(slots == ["castle", "castle-2", "world-1"], "each world has its own save folder", slots)
+
+    # ---- the Worlds page
+    lobby("look_at", option="worlds")
+    time.sleep(0.2)
+    tool("test_input", button="trigger", hand="right", down=True)
+    time.sleep(0.2)
+    tool("test_input", button="trigger", hand="right", down=False)
+    s = wait_for(lambda: (lambda x: x if x["page"] == "worlds" else None)(lobby()))
+    ids = [c["id"] for c in s["cards"]] if s else []
+    check(s and ids[:3] == ["world:castle-2", "world:world-1", "world:castle"] and "back" in ids,
+          "clicking Worlds lists the worlds, last played first, with Back", ids)
+    check(s and "1 object" in s["cards"][0]["subtitle"] and "saved" in s["cards"][0]["subtitle"], "world cards say when they were saved and what they hold", s)
+    time.sleep(0.3)
+    screenshot("worlds.jpg", **{"from": "custom", "position": [0, 1.6, 0.4], "look_at": [0, 1.45, -2.4], "fov": 85})
+    lobby("say", text="back")
+    check(lobby()["page"] == "menu", "\"back\" returns to the main cards", lobby())
+    lobby("say", text="worlds")
+    lobby("look_at", option="world:world-1")
+    time.sleep(0.2)
+    tool("test_input", button="trigger", hand="right", down=True)
+    time.sleep(0.2)
+    tool("test_input", button="trigger", hand="right", down=False)
+    s = enter_and_wait()
+    objs, _ = tool("list_objects")
+    check(s and s["world"] == "World 1" and len(objs) == 2, "picking World 1 opens it with its two cubes", [s, objs])
+    sky, _ = tool("set_environment", sky={"top_color": "#ff0000"})
+    s = lobby_and_wait()
+    check(s and s["lobby_sky_intact"], "the lobby keeps its own night sky", s)
+    screenshot("lobby_after_world.jpg")
+    r = lobby("say", text="open castle")
+    s = enter_and_wait()
+    env, _ = tool("set_environment")
+    check(env["sky"].get("top_color") != "#ff0000", "castle does not get World 1's red sky", env.get("sky"))
+    objs, _ = tool("list_objects")
+    check(s and s["world"] == "castle" and any(o.get("id") == cube.get("id") for o in objs), "\"open castle\" opens castle, cube and all", [s, objs])
+    s = lobby_and_wait()
+    lobby("say", text="worlds")
+    r = lobby("say", text="castle two")  # spoken number
+    s = enter_and_wait()
+    check(s and s["world"] == "castle 2", "on the Worlds page a name alone opens that world", s)
+    s = lobby_and_wait()
+    lobby("say", text="open world one")
+    s = enter_and_wait()
+    env, _ = tool("set_environment")
+    check(s and s["world"] == "World 1" and env["sky"].get("top_color") == "#ff0000", "World 1 comes back with its own red sky", [s, env.get("sky")])
+    check(lobby()["lobby_sky_intact"], "opening worlds never paints the lobby's sky", lobby())
+    r = lobby("say", text="open the kitchen")
+    check(not r["handled"], "\"open the kitchen\" in a world goes to Claude", r)
+    s = lobby_and_wait()
+    r = lobby("say", text="open the kitchen")
+    check(r["state"]["active"], "an unknown world stays in the lobby", r)
+
     # ---- Exit
     lobby("press", option="exit")
     try:
@@ -295,6 +376,57 @@ finally:
         print("".join(open(log_path).readlines()[-60:]))
     if not opt.keep:
         shutil.rmtree(tmp, ignore_errors=True)
+
+# ---- migration: a save folder from before per-world slots (one _autosave + a named save)
+mig = tempfile.mkdtemp(prefix="wordspace-migrate-")
+saves = os.path.join(mig, "godot", "app_userdata", "Wordspace", "saves")
+
+
+def seed(slug, meta):
+    os.makedirs(os.path.join(saves, slug), exist_ok=True)
+    with open(os.path.join(saves, slug, "meta.json"), "w") as f:
+        json.dump(meta, f)
+
+
+seed("_autosave", {"name": "last session", "world_name": "Tower and Car", "saved_at": "2026-12-17 10:00:00", "objects": 3})
+seed("tower-and-car", {"name": "tower-and-car", "world_name": "Tower and Car", "saved_at": "2026-12-16 09:00:00", "objects": 2})
+seed("garden", {"name": "Garden", "world_name": "Garden", "saved_at": "2026-12-15 09:00:00", "objects": 1})
+env = dict(os.environ, XDG_DATA_HOME=mig, HOME=mig)
+log = open(os.path.join(mig, "godot.log"), "w")
+app = subprocess.Popen(cmd + ["--xr-mode", "off", "--path", os.path.join(ROOT, "game"), "--",
+                              "--flat", "--claude=/bin/true", "--mute", f"--port={opt.port}", "--test-tools"],
+                       env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+try:
+    for _ in range(150):
+        try:
+            rpc("initialize")
+            break
+        except Exception:
+            time.sleep(0.2)
+    time.sleep(1.0)
+    s = lobby()
+    check(not os.path.exists(os.path.join(saves, "_autosave")), "the old _autosave is moved, not left behind", os.listdir(saves))
+    meta = json.load(open(os.path.join(saves, "tower-and-car", "meta.json")))
+    check(meta.get("saved_at") == "2026-12-17 10:00:00" and meta.get("name") == "Tower and Car",
+          "the newer old autosave becomes the Tower and Car world", meta)
+    backups = os.listdir(os.path.join(saves, "_backup")) if os.path.isdir(os.path.join(saves, "_backup")) else []
+    old = [b for b in backups if b.startswith("tower-and-car-")]
+    check(len(old) == 1 and json.load(open(os.path.join(saves, "_backup", old[0], "meta.json")))["saved_at"] == "2026-12-16 09:00:00",
+          "the older named save is kept in _backup", backups)
+    check("Tower and Car" in s["cards"][0]["subtitle"], "Continue opens Tower and Car after the migration", s)
+    check("2 saved worlds" in s["cards"][1]["subtitle"], "Worlds lists Tower and Car and Garden", s)
+    lobby("press", option="worlds")
+    ids = [c["id"] for c in lobby()["cards"]]
+    check(ids[:2] == ["world:tower-and-car", "world:garden"], "the migrated world is first on the Worlds page", ids)
+    lobby("press", option="back")
+    lobby("press", option="exit")
+    app.wait(timeout=6)
+finally:
+    if app.poll() is None:
+        os.killpg(app.pid, 9)
+    log.close()
+    if not opt.keep:
+        shutil.rmtree(mig, ignore_errors=True)
 
 print(f"\n{'FAILED' if failures else 'PASSED'}: {len(failures)} failure(s)")
 sys.exit(1 if failures else 0)

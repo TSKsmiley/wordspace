@@ -243,11 +243,16 @@ check "sun change is part of the world" set_properties '{"path":"Sun","propertie
 check "mark the lamp grabbable" set_properties '{"path":"lamp","properties":{"metadata/grabbable":true}}' '.isError == false'
 check "save the world by name" save_world '{"name":"Living Room"}' '.isError == false and .value.behaviors == 1'
 check "save again without a name uses the current one" save_world '{}' '.isError == false and .value.name == "Living Room"'
-check "new world is empty" new_world '{}' '.isError == false'
+check "new world saves the current one into its own slot first" new_world '{}' '.isError == false and (.value.saved_previous_as // .value.previous_world) == "Living Room" and .value.name == "World 1"'
 check "after new_world: no objects" list_objects '{}' '.value | length == 0'
 check "after new_world: no notes" world_notes '{}' '.value.notes == ""'
 check "after new_world: default sun colour" inspect '{"path":"Sun","properties":["light_color"]}' '.value.properties.light_color == "#ffffff" and .value.global_transform.euler_degrees[0] == -50'
-check "list worlds" list_worlds '{}' '([.value.worlds[].name] | index("Living Room") != null) and ([.value.worlds[].name] | index("before new") != null)'
+check "list worlds" list_worlds '{}' '([.value.worlds[].name] | index("Living Room") != null)'
+call spawn_cube '{"position":[0,0.15,-1]}' >/dev/null
+check "loading saves World 1 into its own slot" load_world '{"name":"living room"}' '.isError == false and .value.saved_previous_as == "World 1"'
+check "World 1 kept its cube" list_worlds '{}' '[.value.worlds[] | select(.name == "World 1") | .objects] == [1]'
+check "a new world called like a saved one gets a number" new_world '{"name":"Living Room"}' '.value.name == "Living Room 2"'
+check "World 1 is saved under its own name" list_worlds '{}' '([.value.worlds[].name] | index("World 1") != null)'
 check "load by a loose name" load_world '{"name":"living room"}' '.isError == false and .value.behaviors_attached == 1 and .value.loaded == "Living Room"'
 check "loaded world brings its notes back" world_notes '{}' '.value.notes | test("den")'
 check "loaded lamp is still grabbable" inspect '{"path":"lamp"}' '.value.meta.grabbable == true'
@@ -260,7 +265,8 @@ check "unknown world fails cleanly" load_world '{"name":"kitchen"}' '.isError ==
 call delete_node '{"path":"crate"}' >/dev/null
 stop_app
 check_file() { if [ -f "$1" ]; then PASS=$((PASS + 1)); echo "ok   $2"; else FAIL=$((FAIL + 1)); echo "FAIL $2"; fi; }
-check_file "$XDG_DATA_HOME/godot/app_userdata/Wordspace/saves/_autosave/objects.scn" "autosaved on exit"
+check_file "$XDG_DATA_HOME/godot/app_userdata/Wordspace/saves/living-room/objects.scn" "autosaved into the world's own slot on exit"
+if [ -d "$XDG_DATA_HOME/godot/app_userdata/Wordspace/saves/_autosave" ]; then FAIL=$((FAIL + 1)); echo "FAIL no single _autosave slot any more"; else PASS=$((PASS + 1)); echo "ok   no single _autosave slot any more"; fi
 check_file "$XDG_DATA_HOME/godot/app_userdata/Wordspace/saves/living-room/CLAUDE.md" "notes saved as CLAUDE.md"
 start_app
 sleep 1
@@ -276,7 +282,7 @@ stop_app
 start_app --fresh
 check "--fresh starts empty" list_objects '{}' '.value | length == 0'
 stop_app
-if jq -e '.objects > 0' "$XDG_DATA_HOME/godot/app_userdata/Wordspace/saves/_autosave/meta.json" >/dev/null; then
+if jq -e '.objects > 0' "$XDG_DATA_HOME/godot/app_userdata/Wordspace/saves/living-room/meta.json" >/dev/null; then
 	PASS=$((PASS + 1)); echo "ok   quitting an untouched --fresh world keeps the last session"
 else
 	FAIL=$((FAIL + 1)); echo "FAIL quitting an untouched --fresh world keeps the last session"

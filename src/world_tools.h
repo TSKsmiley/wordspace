@@ -50,16 +50,26 @@ public:
 	// Saves the world for next launch if it changed. Call while the scene tree is still intact.
 	void on_exit();
 
+	// Every world has its own save slot <saves>/<slug>/ that autosaves; the lobby picks one.
 	// For a start screen (lobby): Setup.restore_last = false, then these.
-	bool has_autosave() const;
+	// Saved worlds, most recently played first: [{slug, name, saved_at, objects}]. Hidden slots
+	// (names starting with "_", e.g. "_before-load") are left out.
+	nlohmann::json saved_worlds() const;
+	bool has_last_world() const; // a world to continue?
+	nlohmann::json last_world_info() const; // {slug, name, saved_at, objects} or null
+	bool load_last_world(std::string &r_error);
+	bool open_world(const std::string &p_slug, std::string &r_error); // a slot from saved_worlds()
+	// The slot whose name matches a spoken one ("castle", "the castle"), or "" with r_error listing the worlds.
+	std::string find_world(const std::string &p_name, std::string &r_error) const { return find_save(p_name, r_error); }
 	// World notes for the next request's context once, after a world was loaded or restored ("" = none).
 	std::string take_unseen_notes();
-	nlohmann::json autosave_info() const; // {world_name, saved_at, objects} or null
-	bool load_autosave(std::string &r_error);
-	void start_new_world(const std::string &p_name); // empty world with the default sky/sun/floor
+	// Empty world with the default sky/sun/floor and its own new slot. An empty name becomes
+	// "World 2" and so on; a name that is taken gets a number ("castle 2"). Returns the name used.
+	std::string start_new_world(const std::string &p_name);
+	const std::string &world_name() const { return current_world; }
 	// While off (e.g. the lobby is showing), nothing is autosaved or saved on exit.
 	void set_saving_enabled(bool p_enabled) { saving_enabled = p_enabled; }
-	// Writes the autosave now if the world changed (going back to the lobby).
+	// Saves the current world into its slot now if it changed (going back to the lobby).
 	bool save_autosave_now(std::string &r_error);
 
 	static nlohmann::json definitions();
@@ -182,6 +192,13 @@ private:
 	std::string find_save(const std::string &p_name, std::string &r_error) const;
 	void autosave_tick(double p_delta);
 	std::string current_world; // display name of the loaded/saved world, "" = unnamed
+	std::string current_slug; // its save slot, "" = none yet (gets one on the first save)
+	std::string unique_world_name(const std::string &p_base) const;
+	bool save_into_slot(nlohmann::json &r_info, std::string &r_error); // the current world into its own slot
+	void remember_last(const std::string &p_slug) const;
+	std::string last_slug() const;
+	void migrate_old_autosave();
+	bool open_slot(const std::string &p_slug, nlohmann::json &r_info, std::string &r_error);
 	std::string notes; // Claude's memory of this world (CLAUDE.md in the save folder)
 	bool notes_unseen = false; // notes came from a load/restore and Claude has not been shown them yet
 	std::vector<godot::Node *> blank_scenery; // copies of the starting sky/sun/floor, for new_world
