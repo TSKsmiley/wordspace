@@ -204,8 +204,8 @@ try:
     pose, _ = tool("get_user_pose")
     rh = pose["right_hand"]["position"] if isinstance(pose, dict) and "right_hand" in pose else None
     if rh:
-        time.sleep(0.3)
-        screenshot("talk_hint.jpg", **{"from": "custom", "position": [rh[0] + 0.12, rh[1] + 0.14, rh[2] + 0.22], "look_at": [rh[0], rh[1] + 0.04, rh[2] + 0.04]})
+        time.sleep(1.0)
+        screenshot("talk_hint.jpg", **{"from": "custom", "position": [rh[0] + 0.06, rh[1] + 0.12, rh[2] + 0.26], "look_at": [rh[0] + 0.03, rh[1] + 0.06, rh[2] + 0.04]})
     objs, _ = tool("list_objects")
     check(objs == [], "the tutorial starts in an empty world", objs)
     # narration: a Voice button on the panel turns reading the steps aloud off and on

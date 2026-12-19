@@ -8,6 +8,7 @@
 #include <godot_cpp/classes/box_mesh.hpp>
 #include <godot_cpp/classes/cylinder_mesh.hpp>
 #include <godot_cpp/classes/torus_mesh.hpp>
+#include <godot_cpp/classes/capsule_mesh.hpp>
 #include <godot_cpp/classes/sphere_mesh.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -44,6 +45,8 @@ const double DONE_PAUSE = 2.5; // "Nice!" stays up at least this long
 const double QUIET_BEFORE_NEXT = 1.0; // the next step waits until the voice has been quiet this long
 const double MAX_WAIT = 25.0; // ... but never longer than this after a step is done
 const Color GREEN(0.3, 1.0, 0.6);
+const Color HINT(0.55, 0.85, 1.0); // the talk-button hint: the pointer ray's blue
+const Color HINT_GLOW(0.15, 0.5, 1.0);
 
 } // namespace
 
@@ -115,14 +118,13 @@ void Tutorial::stop() {
 	}
 	buttons.clear();
 	dots.clear();
-	for (Node3D *h : talk_hints) {
-		if (h->get_parent()) {
-			h->get_parent()->remove_child(h);
+	for (TalkHint &h : talk_hints) {
+		if (h.root->get_parent()) {
+			h.root->get_parent()->remove_child(h.root);
 		}
-		h->queue_free();
+		h.root->queue_free();
 	}
 	talk_hints.clear();
-	talk_arrows.clear();
 	force_talk_hint = false;
 	panel->get_parent()->remove_child(panel);
 	panel->queue_free();
@@ -226,111 +228,187 @@ void Tutorial::build_panel() {
 }
 
 void Tutorial::build_talk_hints() {
-	// Where B and Y sit on the controller, from its aim pose (fingers forward, -Z):
-	// on the top face, a few centimetres back from the tip. The ring is big enough
-	// to cover the button even if it is off by a centimetre or two.
+	// SteamOS-style callouts: a thin blue ring round the B/Y button, and a label
+	// floating beside the controller on a thin blue line. The label hangs on a
+	// spring, so when you move the controller it trails behind and the line
+	// stretches and shrinks.
+	// Where B and Y sit, from the aim pose (fingers forward, -Z): on the top face,
+	// a few centimetres back from the tip; the ring covers a centimetre or two of error.
 	const Vector3 button(0.0, 0.02, 0.05);
-	hint_mat.instantiate();
-	hint_mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
-	hint_mat->set_albedo(AMBER);
-	hint_mat->set_flag(BaseMaterial3D::FLAG_DISABLE_DEPTH_TEST, true); // seen through the controller model
-	hint_mat->set_render_priority(10);
-	glow_mat.instantiate();
-	glow_mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
-	glow_mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
-	glow_mat->set_blend_mode(BaseMaterial3D::BLEND_MODE_ADD);
-	glow_mat->set_albedo(Color(1.0, 0.75, 0.3, 0.9));
-	glow_mat->set_flag(BaseMaterial3D::FLAG_DISABLE_DEPTH_TEST, true);
-	glow_mat->set_render_priority(10);
+	auto unshaded = [](const Color &c, bool add) {
+		Ref<StandardMaterial3D> m;
+		m.instantiate();
+		m->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+		m->set_albedo(c);
+		m->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+		if (add) {
+			m->set_blend_mode(BaseMaterial3D::BLEND_MODE_ADD);
+		}
+		m->set_flag(BaseMaterial3D::FLAG_DISABLE_DEPTH_TEST, true); // seen through the controller model
+		m->set_flag(BaseMaterial3D::FLAG_DISABLE_FOG, true);
+		m->set_render_priority(10);
+		return m;
+	};
+	hint_mat = unshaded(HINT, false);
+	glow_mat = unshaded(Color(HINT_GLOW, 0.6), true);
+	ping_mat = unshaded(Color(HINT_GLOW, 0.0), true);
+	Ref<StandardMaterial3D> panel_mat = unshaded(Color(0.04, 0.06, 0.1, 0.82), false);
+	panel_mat->set_render_priority(11);
 	for (Node3D *hand : { links.left_hand, links.right_hand }) {
 		if (!hand) {
 			continue;
 		}
 		bool left = hand == links.left_hand;
-		Node3D *hint = memnew(Node3D);
-		hint->set_name("TutorialTalkHint");
-		hint->set_position(button);
-		hint->set_visible(false);
-		hand->add_child(hint);
-		talk_hints.push_back(hint);
+		TalkHint h;
+		h.left = left;
+		h.root = memnew(Node3D);
+		h.root->set_name("TutorialTalkHint");
+		h.root->set_position(button);
+		h.root->set_visible(false);
+		hand->add_child(h.root);
 
-		// The glow: a bright ring and a soft disc over the button.
-		MeshInstance3D *ring = memnew(MeshInstance3D);
-		Ref<TorusMesh> tm;
-		tm.instantiate();
-		tm->set_inner_radius(0.011);
-		tm->set_outer_radius(0.016);
-		ring->set_mesh(tm);
-		ring->set_material_override(hint_mat);
-		hint->add_child(ring);
-		MeshInstance3D *disc = memnew(MeshInstance3D);
-		Ref<CylinderMesh> dm;
-		dm.instantiate();
-		dm->set_top_radius(0.012);
-		dm->set_bottom_radius(0.012);
-		dm->set_height(0.002);
-		disc->set_mesh(dm);
-		disc->set_material_override(glow_mat);
-		hint->add_child(disc);
+		auto ring = [&](double r, double thick, const Ref<StandardMaterial3D> &mat) {
+			MeshInstance3D *mi = memnew(MeshInstance3D);
+			Ref<TorusMesh> tm;
+			tm.instantiate();
+			tm->set_inner_radius(r - thick / 2);
+			tm->set_outer_radius(r + thick / 2);
+			tm->set_rings(48);
+			tm->set_ring_segments(6);
+			mi->set_mesh(tm);
+			mi->set_material_override(mat);
+			mi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+			h.root->add_child(mi);
+			return mi;
+		};
+		ring(0.012, 0.0012, hint_mat); // crisp line
+		ring(0.012, 0.006, glow_mat); // soft glow, pulsing
+		h.ping = ring(0.012, 0.0008, ping_mat); // a ripple spreading out
 
-		// An arrow above it, pointing down at the button, bobbing.
-		Node3D *arrow = memnew(Node3D);
-		arrow->set_position(Vector3(0, 0.05, 0));
-		hint->add_child(arrow);
-		talk_arrows.push_back(arrow);
-		MeshInstance3D *head = memnew(MeshInstance3D);
-		Ref<CylinderMesh> hm;
-		hm.instantiate();
-		hm->set_top_radius(0.0);
-		hm->set_bottom_radius(0.012);
-		hm->set_height(0.02);
-		head->set_mesh(hm);
-		head->set_material_override(hint_mat);
-		head->set_rotation_degrees(Vector3(180, 0, 0)); // tip down
-		head->set_position(Vector3(0, -0.012, 0));
-		arrow->add_child(head);
-		MeshInstance3D *shaft = memnew(MeshInstance3D);
-		Ref<CylinderMesh> sm;
-		sm.instantiate();
-		sm->set_top_radius(0.004);
-		sm->set_bottom_radius(0.004);
-		sm->set_height(0.025);
-		shaft->set_mesh(sm);
-		shaft->set_material_override(hint_mat);
-		shaft->set_position(Vector3(0, 0.01, 0));
-		arrow->add_child(shaft);
+		// The line: a unit cylinder stretched between the button and the label each frame.
+		h.line = memnew(MeshInstance3D);
+		Ref<CylinderMesh> lm;
+		lm.instantiate();
+		lm->set_top_radius(1.0);
+		lm->set_bottom_radius(1.0);
+		lm->set_height(1.0);
+		lm->set_radial_segments(6);
+		lm->set_rings(1);
+		h.line->set_mesh(lm);
+		h.line->set_material_override(hint_mat);
+		h.line->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+		h.line->set_as_top_level(true);
+		h.root->add_child(h.line);
 
+		// The floating label: white text on a dark glassy pill with a thin blue edge.
+		h.badge = memnew(Node3D);
+		h.badge->set_name("badge");
+		h.badge->set_as_top_level(true);
+		h.root->add_child(h.badge);
+		auto pill = [&](double radius, double length, const Ref<StandardMaterial3D> &mat, double z) {
+			MeshInstance3D *mi = memnew(MeshInstance3D);
+			Ref<CapsuleMesh> pm;
+			pm.instantiate();
+			pm->set_radius(radius);
+			pm->set_height(length);
+			pm->set_radial_segments(24);
+			pm->set_rings(4);
+			mi->set_mesh(pm);
+			mi->set_rotation_degrees(Vector3(0, 0, 90));
+			mi->set_scale(Vector3(1, 1, 0.02)); // flat
+			mi->set_position(Vector3(0, 0, z));
+			mi->set_material_override(mat);
+			mi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+			h.badge->add_child(mi);
+		};
+		pill(0.0118, 0.132, hint_mat, -0.0004); // the edge, peeking out round the panel
+		pill(0.0108, 0.13, panel_mat, 0.0);
 		Label3D *l = memnew(Label3D);
 		l->set_name("label");
 		l->set_text(left ? "Hold Y to talk" : "Hold B to talk");
-		l->set_font_size(32);
-		l->set_outline_size(8);
-		l->set_pixel_size(0.0006);
-		l->set_billboard_mode(BaseMaterial3D::BILLBOARD_ENABLED);
+		l->set_font_size(36);
+		l->set_outline_size(0);
+		l->set_pixel_size(0.0004);
 		l->set_draw_flag(Label3D::FLAG_DISABLE_DEPTH_TEST, true);
-		l->set_render_priority(11);
-		l->set_modulate(Color(1.0, 0.85, 0.55));
-		l->set_position(Vector3(0, 0.04, 0));
-		arrow->add_child(l);
+		l->set_draw_flag(Label3D::FLAG_SHADED, false);
+		l->set_render_priority(12);
+		l->set_position(Vector3(0, 0, 0.0004));
+		h.badge->add_child(l);
+		talk_hints.push_back(h);
 	}
 }
 
-void Tutorial::update_talk_hints() {
+void Tutorial::update_talk_hints(double p_delta) {
 	const Step &s = steps()[step];
 	bool show = (links.xr || force_talk_hint) && !done_flash && (std::string(s.id) == "hello" || std::string(s.id) == "talk");
-	double pulse = 0.5 + 0.5 * std::sin(t * 5.0);
-	for (Node3D *h : talk_hints) {
-		h->set_visible(show);
+	for (size_t i = 0; i < talk_hints.size(); i++) {
+		TalkHint &h = talk_hints[i];
+		// On flatscreen (tests) both controllers sit in one spot: show one.
+		bool vis = show && (links.xr || i + 1 == talk_hints.size());
+		if (vis && !h.root->is_visible()) {
+			h.settled = false;
+		}
+		h.root->set_visible(vis);
 	}
 	if (!show) {
 		return;
 	}
-	for (Node3D *a : talk_arrows) {
-		a->set_position(Vector3(0, 0.045 + 0.012 * std::sin(t * 4.0), 0));
+	double pulse = 0.5 + 0.5 * std::sin(t * 4.0);
+	double ping = std::fmod(t, 1.4) / 1.4; // 0..1, once every 1.4 s
+	ping_mat->set_albedo(Color(HINT_GLOW, 0.9 * (1.0 - ping) * (1.0 - ping)));
+	glow_mat->set_albedo(Color(HINT_GLOW, 0.25 + 0.45 * pulse));
+	Vector3 eye = links.head ? links.head->get_global_position() : Vector3(0, 1.6, 0);
+	double dt = std::min(p_delta, 1.0 / 30.0);
+	for (TalkHint &h : talk_hints) {
+		if (!h.root->is_visible_in_tree()) {
+			continue;
+		}
+		double sc = 1.0 + ping * 1.5;
+		h.ping->set_scale(Vector3(sc, 1, sc));
+
+		// Where the label wants to be: above the controller and out to its side.
+		Transform3D bx = h.root->get_global_transform();
+		Vector3 from = bx.origin;
+		Vector3 side = bx.basis.get_column(0);
+		side.y = 0;
+		side = side.length() > 0.01 ? side.normalized() : Vector3(1, 0, 0);
+		Vector3 target = from + Vector3(0, 0.085, 0) + side * (h.left ? -0.07 : 0.07);
+		if (!h.settled) {
+			h.pos = target;
+			h.vel = Vector3();
+			h.settled = true;
+		}
+		// A soft spring with a little bounce: it trails behind and swings back.
+		const double k = 70.0, damping = 9.0;
+		Vector3 acc = (target - h.pos) * k - h.vel * damping;
+		h.vel += acc * dt;
+		h.pos += h.vel * dt;
+		if (h.pos.distance_to(target) > 0.5) {
+			h.pos = target + (h.pos - target).normalized() * 0.5; // never lost behind you
+		}
+		// Face the viewer, upright.
+		Vector3 away = h.pos - eye;
+		Basis facing = (away.length() > 0.01 && std::abs(away.normalized().y) < 0.98) ? Basis::looking_at(away, Vector3(0, 1, 0)) : Basis();
+		h.badge->set_global_transform(Transform3D(facing, h.pos));
+
+		// The line runs from the ring's edge to the bottom of the label.
+		Vector3 to = h.pos - Vector3(0, 0.0118, 0);
+		Vector3 dir = to - from;
+		double len = dir.length();
+		if (len < 0.02) {
+			h.line->set_visible(false);
+			continue;
+		}
+		dir /= len;
+		Vector3 start = from + dir * 0.012;
+		len -= 0.012;
+		Vector3 y = dir;
+		Vector3 x = y.cross(std::abs(y.y) < 0.9 ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalized();
+		Vector3 z = x.cross(y);
+		const double r = 0.0006;
+		h.line->set_global_transform(Transform3D(Basis(x * r, y * len, z * r).transposed(), start + y * (len / 2)));
+		h.line->set_visible(true);
 	}
-	glow_mat->set_albedo(Color(1.0, 0.75, 0.3, 0.35 + 0.6 * pulse));
-	Color c = AMBER.lerp(Color(1, 1, 0.85), pulse * 0.6);
-	hint_mat->set_albedo(c);
 }
 
 void Tutorial::update_voice_button() {
@@ -518,7 +596,7 @@ void Tutorial::process(double p_delta) {
 	}
 
 	update_speech();
-	update_talk_hints();
+	update_talk_hints(p_delta);
 
 	String chosen = buttons.process(p_delta);
 	if (chosen == "voice") {
@@ -704,7 +782,7 @@ json Tutorial::state() const {
 		j["skip_label"] = to_std(const_cast<MenuCards &>(buttons).find("skip")->title->get_text());
 		j["voice_label"] = to_std(const_cast<MenuCards &>(buttons).find("voice")->title->get_text());
 		j["queued_speech"] = (int)speech.size();
-		j["talk_hint"] = !talk_hints.empty() && talk_hints[0]->is_visible();
+		j["talk_hint"] = !talk_hints.empty() && talk_hints.back().root->is_visible();
 		j["talk_hints"] = (int)talk_hints.size();
 		Vector3 p = panel->get_global_position();
 		j["panel_position"] = { p.x, p.y, p.z };
@@ -732,7 +810,7 @@ ToolResult Tutorial::test_tool(const json &p_args) {
 		done_at = t - MAX_WAIT - 1.0;
 	} else if (action == "show_talk_hint") {
 		force_talk_hint = p_args.value("on", true);
-		update_talk_hints();
+		update_talk_hints(0.0);
 	} else if (action == "narrate") {
 		set_narrate(p_args.value("on", true));
 	} else if (action == "press") {

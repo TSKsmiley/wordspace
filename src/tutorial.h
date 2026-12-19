@@ -99,7 +99,7 @@ private:
 	bool voice_busy() const;
 	void update_voice_button();
 	void build_talk_hints();
-	void update_talk_hints();
+	void update_talk_hints(double p_delta);
 	String step_text(const Step &p_s) const;
 
 	Setup links;
@@ -110,11 +110,20 @@ private:
 	godot::Ref<godot::StandardMaterial3D> accent_mat;
 	std::vector<godot::Ref<godot::StandardMaterial3D>> dots;
 	MenuCards buttons;
-	// An arrow and a glowing ring on each controller, over the push-to-talk button.
-	std::vector<Node3D *> talk_hints;
-	std::vector<Node3D *> talk_arrows;
+	// A blue ring over the talk button and a label on a springy line, per controller.
+	struct TalkHint {
+		Node3D *root = nullptr; // on the controller, at the button
+		godot::MeshInstance3D *ping = nullptr;
+		godot::MeshInstance3D *line = nullptr;
+		Node3D *badge = nullptr; // top level: moved by the spring
+		Vector3 pos, vel;
+		bool settled = false;
+		bool left = false;
+	};
+	std::vector<TalkHint> talk_hints;
 	godot::Ref<godot::StandardMaterial3D> hint_mat;
 	godot::Ref<godot::StandardMaterial3D> glow_mat;
+	godot::Ref<godot::StandardMaterial3D> ping_mat;
 	bool force_talk_hint = false; // test tool: show the hint on flatscreen too
 	bool requested = false; // the user said something this turn
 	int step = 0;
