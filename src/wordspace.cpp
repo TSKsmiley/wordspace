@@ -229,6 +229,8 @@ void Wordspace::_ready() {
 			foveation_arg = a.substr(12); // eye|fixed|off (headset only)
 		} else if (a.begins_with("--say=")) {
 			pending_say = a.substr(6); // test request, pointed from the camera
+		} else if (a.begins_with("--world=")) {
+			world_res = "user://worlds/" + a.substr(8).validate_filename(); // a separate world folder
 		}
 	}
 	Ref<XRInterface> openxr = XRServer::get_singleton()->find_interface("OpenXR");
@@ -258,12 +260,12 @@ void Wordspace::_ready() {
 			rs.environment = we->get_environment();
 		}
 		rs.xr_active = xr_active;
-		rs.world_dir = ProjectSettings::get_singleton()->globalize_path("user://worlds/default");
+		rs.world_dir = ProjectSettings::get_singleton()->globalize_path(world_res);
 		rs.log = [this](const std::string &t, json d) { world_tools.log(t, std::move(d)); };
 		rs.status = [this](const String &t) { set_status(t); };
 		room.setup(rs);
 	}
-	behaviors.setup({ this, objects_root, camera, left_hand, right_hand, [this](const String &t) { set_status(t); }, xr_active }, "user://worlds/default");
+	behaviors.setup({ this, objects_root, camera, left_hand, right_hand, [this](const String &t) { set_status(t); }, xr_active }, world_res);
 	{
 		wordspace::WorldTools::Setup ws;
 		ws.root = this;
@@ -274,8 +276,10 @@ void Wordspace::_ready() {
 		ws.protected_nodes = { origin, camera, left_hand, right_hand, status_label, reply_label, room.visuals() };
 		ws.mcp = &mcp;
 		ws.hands_tracked = xr_active;
-		ws.world_dir = ProjectSettings::get_singleton()->globalize_path("user://worlds/default");
-		ws.saves_dir = ProjectSettings::get_singleton()->globalize_path("user://saves");
+		ws.world_dir = ProjectSettings::get_singleton()->globalize_path(world_res);
+		// Saves are shared by the default world; a --world= run keeps its own, so a demo
+		// or test never becomes the "last session" the app restores next time.
+		ws.saves_dir = ProjectSettings::get_singleton()->globalize_path(world_res == "user://worlds/default" ? String("user://saves") : world_res.path_join("saves"));
 		ws.run_tool = [this](const std::string &n, const json &a) { return behaviors.run_tool(n, a, [&]() { return handle_tool(n, a); }); };
 		// --fresh: start empty instead of restoring the last session. With the lobby, Continue restores it.
 		ws.restore_last = !user_args.has("--fresh") && lobby_skipped(user_args);
@@ -822,10 +826,11 @@ void Wordspace::start_mcp() {
 
 void Wordspace::start_claude() {
 	// Folder Claude works in: one folder per world.
-	String world_dir = ProjectSettings::get_singleton()->globalize_path("user://worlds/default");
+	String world_dir = ProjectSettings::get_singleton()->globalize_path(world_res);
 	DirAccess::make_dir_recursive_absolute(world_dir);
 
-	String config_path = ProjectSettings::get_singleton()->globalize_path("user://wordspace_mcp.json");
+	// One config per port, so two copies of the app (say a test and a demo) can run.
+	String config_path = ProjectSettings::get_singleton()->globalize_path(vformat("user://wordspace_mcp_%d.json", mcp_port));
 	json config = { { "mcpServers", { { "wordspace", { { "type", "http" }, { "url", "http://127.0.0.1:" + std::to_string(mcp_port) + "/mcp" } } } } } };
 	Ref<FileAccess> f = FileAccess::open(config_path, FileAccess::WRITE);
 	if (f.is_null()) {
@@ -997,6 +1002,10 @@ void Wordspace::poll_claude() {
 						wordspace::devlog::event("claude_reply", { { "text", wordspace::devlog::clip(to_std(text), 4000) },
 																		 { "turn_s", std::round((uptime - turn_started) * 100) / 100 } });
 					}
+					demo_log("reply: " + text.replace("\n", " "));
+					if (demo_mode) {
+						demo_reply_at = uptime;
+					}
 					show_reply(text);
 				} else if (btype == "tool_use") {
 					if (wordspace::devlog::dev()) {
@@ -1005,6 +1014,7 @@ void Wordspace::poll_claude() {
 																			 { "input", wordspace::devlog::clip_json(wordspace::variant_to_json(block.get("input", Dictionary()), 6), 3000) },
 																			 { "turn_s", std::round((uptime - turn_started) * 100) / 100 } });
 					}
+					demo_log("tool " + String(block.get("name", "")).replace("mcp__wordspace__", ""));
 					turn_tool_calls++;
 					turn_last_tool = String(block.get("name", "")).replace("mcp__wordspace__", "").replace("_", " ");
 					next_status_refresh = 0.0;
@@ -1012,6 +1022,7 @@ void Wordspace::poll_claude() {
 			}
 		} else if (type == "result") {
 			UtilityFunctions::print("[claude] turn done in ", ev.get("duration_ms", 0), " ms, error: ", ev.get("is_error", false));
+			demo_log("turn done");
 			{
 				json d = { { "duration_ms", (int64_t)ev.get("duration_ms", 0) }, { "duration_api_ms", (int64_t)ev.get("duration_api_ms", 0) },
 					{ "num_turns", (int64_t)ev.get("num_turns", 0) }, { "tool_calls", turn_tool_calls }, { "is_error", (bool)ev.get("is_error", false) },
