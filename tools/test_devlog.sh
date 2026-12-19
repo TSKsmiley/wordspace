@@ -56,6 +56,16 @@ wait_mcp() {
 	done
 	return 1
 }
+mcp_ok() { # NAME TOOL JQ-EXPR (on {isError, value}): checks a tool's answer on the running app
+	local res
+	res=$(curl -s -m 10 -H "Content-Type: application/json" "localhost:$PORT/mcp" -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"$2\",\"arguments\":{}}}" |
+		jq -c '.result | {isError, value: (.content[0].text | (try fromjson catch .))}')
+	if echo "$res" | jq -e "$3" >/dev/null 2>&1; then
+		PASS=$((PASS + 1)); echo "ok   $1"
+	else
+		FAIL=$((FAIL + 1)); echo "FAIL $1: ${res:0:300}"
+	fi
+}
 run() { # LOGFILE ARGS... : starts the app in the background, sets APP
 	setsid "$GODOT" --headless --path game --xr-mode off -- --flat --no-lobby --fresh "--claude=$MOCK" "${@:2}" >"$1" 2>&1 &
 	APP=$!
@@ -67,7 +77,16 @@ printf '# test\ndev_mode = true\n' >"$OUT/cfg/wordspace/settings.cfg"
 run "$OUT/run1.log" "--say=make a blue cube"
 trap 'kill -- -$APP 2>/dev/null' EXIT
 wait_mcp || echo "app did not start"
-sleep 9
+mcp_ok "dev mode: dev_device_info answers (dev bridge)" dev_device_info \
+	'.isError == false and .value.xr_active == false and (.value.version | length > 0) and (.value.gpu | has("adapter")) and (.value.machine.cpu_count > 0)'
+mcp_ok "dev mode: test tools answer (test_look)" test_look '.isError == false and (.value | has("forward"))'
+if curl -s -m 10 -H "Content-Type: application/json" "localhost:$PORT/mcp" -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' |
+	jq -e '[.result.tools[].name] | length > 10 and all(.[]; startswith("test_") or startswith("dev_") | not)' >/dev/null; then
+	PASS=$((PASS + 1)); echo "ok   dev and test tools are not listed to Claude"
+else
+	FAIL=$((FAIL + 1)); echo "FAIL dev and test tools are not listed to Claude"
+fi
+sleep 11
 kill -TERM -- -"$APP"
 wait "$APP" 2>/dev/null
 F1=$(newest)
@@ -85,6 +104,7 @@ check "perf samples" '[.[] | select(.type == "perf")] | length >= 1 and (.[0] | 
 check "console output" 'any(.[]; .type == "print")' "$F1"
 check "lines are in time order" '[.[] | .t // 0] as $t | $t == ($t | sort)' "$F1"
 check "session_end last" '.[-1].type == "session_end" and .[-1].why == "quit"' "$F1"
+check "device report logged once" '[.[] | select(.type == "device")] | length == 1 and (.[0].gpu | has("renderer"))' "$F1"
 check "no transcript lines duplicated as prints" 'all(.[]; .type != "print" or ((.text | startswith("[claude] ")) | not))' "$F1"
 
 # 2. A crash in development mode.
@@ -101,6 +121,8 @@ check "engine crash output kept" 'any(.[]; .type == "crash_output")' "$F2"
 rm "$OUT/cfg/wordspace/settings.cfg"
 run "$OUT/run3.log" "--say=make a blue cube"
 wait_mcp || echo "app did not start"
+mcp_ok "normal mode: dev_device_info refused" dev_device_info '.isError == true'
+mcp_ok "normal mode: test tools refused" test_look '.isError == true'
 sleep 7
 kill -TERM -- -"$APP"
 wait "$APP" 2>/dev/null

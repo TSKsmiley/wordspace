@@ -11,7 +11,7 @@ set -u
 GODOT=${1:-${GODOT:-godot}}
 shift || true
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-OUT=${OUT:-/tmp/wordspace-tests}
+export OUT=${OUT:-/tmp/wordspace-tests}
 mkdir -p "$OUT"
 cd "$ROOT"
 export GODOT
@@ -39,7 +39,7 @@ run_suite() {
 }
 
 # Earlier runs can leave Godot holding a port. The [x] keeps pkill from matching this shell.
-stray() { pkill -f "[x]r-mode off" 2>/dev/null; sleep 1; }
+stray() { pkill -f "[t]ools/test_" 2>/dev/null; pkill -f "[x]r-mode off" 2>/dev/null; sleep 2; pkill -9 -f "[x]r-mode off" 2>/dev/null; sleep 0.5; }
 
 if [ ! -f game/.godot/extension_list.cfg ]; then
 	timeout 180 "$GODOT" --headless --path game --import >/dev/null 2>&1
