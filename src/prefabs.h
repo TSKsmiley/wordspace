@@ -235,6 +235,37 @@ private:
 	Node3D *marker = nullptr;
 };
 
+// Classic point-and-teleport for play mode: push a thumbstick forward and an arc comes out of
+// that controller; let go and you land where it ends (if it ends on floor-like ground). The
+// other stick's sideways push snap-turns, unless turn is "off" (use that next to a movement prefab).
+class PrefabTeleport : public Prefab {
+	GDCLASS(PrefabTeleport, Prefab)
+
+public:
+	String prefab_name() const override { return "teleport"; }
+	void set_hand(const String &p_hand) { hand = p_hand; }
+	String get_hand() const { return hand; }
+	void set_turn(const String &p_turn) { turn = p_turn != "off"; }
+	String get_turn() const { return turn ? "snap" : "off"; }
+
+protected:
+	static void _bind_methods();
+	void build() override;
+	void interact(double p_delta) override;
+
+private:
+	void hide_arc();
+	void draw_arc(const std::vector<Vector3> &p_points, bool p_valid, const Vector3 &p_land);
+	wordspace::Locomotion loco; // snap turns
+	String hand = "any"; // which stick aims: "any", "left" or "right"
+	bool turn = true;
+	int aiming = -1; // 0 left, 1 right, -1 not aiming
+	MeshInstance3D *marker = nullptr;
+	MeshInstance3D *arc = nullptr;
+	MeshInstance3D *ring = nullptr;
+	Ref<StandardMaterial3D> arc_mat;
+};
+
 // The library of built-in prefabs, for the MCP tools.
 namespace prefab_library {
 nlohmann::json list();

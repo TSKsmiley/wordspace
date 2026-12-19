@@ -189,6 +189,8 @@ private:
 	bool menu_fired[2] = { false, false };
 	bool lobby_after_turn = false; // go_to_lobby: leave once Claude's turn is over
 	void set_play_mode(bool p_play, const String &p_why);
+	void set_fly(bool p_on, const String &p_why); // no-clip flying, edit mode only
+	void set_reduced_motion(bool p_on); // comfort setting, saved in settings.cfg
 	void update_modes(double p_delta);
 	bool voice_is_good = false;
 	String piper_program, voice_dir, good_model, perf_model;
