@@ -911,6 +911,11 @@ void Lobby::build_settings_cards() {
 
 bool Lobby::toggle_setting(const String &p_id, int p_on) {
 	for (const LobbySetting &st : links.settings) {
+		if (st.id == p_id && st.action) {
+			st.action();
+			refresh_cards();
+			return true;
+		}
 		if (st.id != p_id || !st.get || !st.set) {
 			continue;
 		}
@@ -932,6 +937,12 @@ bool Lobby::toggle_setting(const String &p_id, int p_on) {
 void Lobby::refresh_cards() {
 	for (const LobbySetting &st : links.settings) {
 		if (MenuCard *sc = cards.find("setting:" + st.id)) {
+			if (st.action) {
+				String v = st.value ? st.value() : String();
+				sc->title->set_text(st.title + (v.is_empty() ? String() : ": " + v));
+				sc->subtitle->set_text(st.on_text);
+				continue;
+			}
 			bool on = st.get && st.get();
 			sc->title->set_text(st.title + String(on ? ": On" : ": Off"));
 			sc->subtitle->set_text(on ? st.on_text : st.off_text);
@@ -1351,7 +1362,7 @@ json Lobby::state() const {
 	json cs = json::array();
 	for (const auto &c : const_cast<MenuCards &>(cards).cards) {
 		cs.push_back({ { "id", to_std(c->id) }, { "enabled", c->enabled }, { "hovered", c->hovered },
-				{ "subtitle", to_std(c->subtitle ? c->subtitle->get_text() : String()) } });
+				{ "title", to_std(c->title ? c->title->get_text() : String()) }, { "subtitle", to_std(c->subtitle ? c->subtitle->get_text() : String()) } });
 	}
 	return { { "active", active() }, { "busy", busy }, { "fading", fade_dir != 0 }, { "can_continue", can_continue() },
 		{ "world", to_std(current_world) }, { "cards", cs }, { "page", worlds_page ? "worlds" : settings_page ? "settings" : "menu" }, { "worlds_offset", worlds_offset }, { "api_key_warning", api_key_in_use() }, { "version", version() },

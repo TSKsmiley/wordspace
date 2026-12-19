@@ -1,5 +1,8 @@
 #include "voice_menu.h"
 
+#include <godot_cpp/classes/mesh_instance3d.hpp>
+#include <godot_cpp/classes/quad_mesh.hpp>
+#include <godot_cpp/classes/standard_material3d.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
 #include <algorithm>
@@ -17,7 +20,15 @@ String VoiceMenu::display_name(const String &p_voice) {
 		return p_voice;
 	}
 	String region = parts[0].get_slice("_", 1);
+	// Speaker names that read badly as words.
+	static const char *nicer[][2] = { { "hfc_female", "HFC" }, { "hfc_male", "HFC" }, { "libritts_r", "LibriTTS" },
+		{ "libritts", "LibriTTS" }, { "northern_english_male", "Northern" }, { "jenny_dioco", "Jenny" } };
 	String speaker = parts[1].replace("_", " ").capitalize();
+	for (const auto &n : nicer) {
+		if (parts[1] == n[0]) {
+			speaker = n[1];
+		}
+	}
 	String quality = parts[parts.size() - 1];
 	String q = quality == "high" ? "high quality" : (quality == "medium" ? "medium" : (quality == "low" || quality == "x_low" ? "light" : quality));
 	return vformat("%s (%s, %s)", speaker, region, q);
@@ -33,15 +44,14 @@ String VoiceMenu::describe(const String &p_voice) {
 		{ "en_US-hfc_female-medium", "woman, American" },
 		{ "en_US-joe-medium", "man, American" },
 		{ "en_US-john-medium", "man, American" },
-		{ "en_US-norman-medium", "man, American, deep" },
+		{ "en_US-norman-medium", "man, American" },
 		{ "en_US-ryan-high", "man, American" },
 		{ "en_US-ryan-medium", "man, American" },
-		{ "en_US-libritts_r-medium", "woman, American" },
 		{ "en_GB-alba-medium", "woman, Scottish" },
 		{ "en_GB-cori-medium", "woman, British" },
 		{ "en_GB-jenny_dioco-medium", "woman, British" },
 		{ "en_GB-alan-medium", "man, British" },
-		{ "en_GB-northern_english_male-medium", "man, Northern English" },
+		{ "en_GB-northern_english_male-medium", "man, northern UK" },
 	};
 	for (const auto &k : known) {
 		if (p_voice == k[0]) {
@@ -88,6 +98,7 @@ void VoiceMenu::close() {
 void VoiceMenu::fit(MenuCard *p_card, double p_h) {
 	p_card->title->set_font_size(52);
 	p_card->title->set_position(Vector3(0, p_h * 0.12, 0.02));
+	p_card->subtitle->set_font_size(40);
 	p_card->subtitle->set_position(Vector3(0, -p_h * 0.25, 0.02));
 }
 
@@ -102,7 +113,8 @@ void VoiceMenu::build() {
 	Vector3 fwd = -head.basis.get_column(2);
 	fwd.y = 0;
 	fwd = fwd.length() > 0.01 ? fwd.normalized() : Vector3(0, 0, -1);
-	Vector3 center = head.origin + fwd * 1.35 + Vector3(0, -0.1, 0);
+	// A bigger set (four columns) stands further off, so it all fits in view.
+	Vector3 center = head.origin + fwd * (voices.size() > 9 ? 1.8 : 1.35) + Vector3(0, -0.1, 0);
 	root->set_global_transform(Transform3D(Basis::looking_at(fwd, Vector3(0, 1, 0)), center));
 	// looking_at(fwd) points -Z away from the user, so the cards' fronts (+Z) face them.
 
@@ -125,6 +137,25 @@ void VoiceMenu::build() {
 		fit(card, h);
 	}
 	double y = top - (rows + 0.5) * (h + gap) - 0.03;
+
+	// A dark backdrop, so whatever stands behind the menu (lobby cards, the world) doesn't show through.
+	{
+		double bw = cols * (w + gap) + gap * 2, bh = top - y + h / 2.0 + gap * 2;
+		Ref<QuadMesh> quad;
+		quad.instantiate();
+		quad->set_size(Vector2(bw, bh));
+		Ref<StandardMaterial3D> mat;
+		mat.instantiate();
+		mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+		mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+		mat->set_albedo(Color(0.02, 0.03, 0.08, 0.92));
+		MeshInstance3D *back = memnew(MeshInstance3D);
+		back->set_name("Backdrop");
+		back->set_mesh(quad);
+		back->set_material_override(mat);
+		back->set_position(Vector3(0, (top + gap + y - h / 2.0 - gap) / 2.0, -0.06));
+		root->add_child(back);
+	}
 	const double aw = 0.5;
 	fit(cards.add(root, "use", "Use this voice", "", Color(0.45, 1.0, 0.55), Vector2(aw, h), Transform3D(Basis(), Vector3(-(aw + gap) / 2.0, y, 0))), h);
 	fit(cards.add(root, "close", "Close", "", Color(0.75, 0.75, 0.85), Vector2(aw, h), Transform3D(Basis(), Vector3((aw + gap) / 2.0, y, 0))), h);
@@ -156,7 +187,13 @@ void VoiceMenu::process(double p_delta) {
 		return;
 	}
 	String chosen = cards.process(p_delta);
-	if (chosen.is_empty()) {
+	if (!chosen.is_empty()) {
+		activate(chosen);
+	}
+}
+
+void VoiceMenu::activate(const String &chosen) {
+	if (!root) {
 		return;
 	}
 	if (chosen == "close") {

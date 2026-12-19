@@ -423,6 +423,21 @@ void Wordspace::setup_lobby(const PackedStringArray &p_args) {
 		rm.set = [this](bool on) { set_reduced_motion(on); };
 		ls.settings.push_back(rm);
 	}
+	{
+		// Claude's voice: opens the voice menu (some voices annoy some people).
+		wordspace::LobbySetting vs;
+		vs.id = "voice";
+		vs.title = "Voice";
+		vs.on_text = "Claude's voice.\nPoint here to hear others and pick one.";
+		vs.action = [this]() { voice_menu.open(); };
+		vs.value = [this]() {
+			String m = voice_is_good ? good_model : perf_model;
+			String name = wordspace::VoiceMenu::display_name(m.get_file().get_basename());
+			int paren = name.find(" (");
+			return paren > 0 ? name.substr(0, paren) : name;
+		};
+		ls.settings.push_back(vs);
+	}
 	lobby.setup(ls);
 
 	wordspace::Tutorial::Setup ts;
@@ -1504,10 +1519,9 @@ bool Wordspace::choose_voice(const String &p_model) {
 	good_model = p_model;
 	perf_model = p_model;
 	save_voice_settings();
-	if (!voice && muted) {
-		return true; // --mute: remember it, stay silent
-	}
-	return set_voice_quality(voice_is_good); // restart with the new voice
+	bool ok = (!voice && muted) || set_voice_quality(voice_is_good); // --mute: remember it, stay silent
+	lobby.refresh(); // the Settings page's Voice card names the voice
+	return ok;
 }
 
 void Wordspace::preview_voice(const String &p_model) {
@@ -1926,6 +1940,20 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 	}
 	if (test_tools && p_name == "test_lobby") {
 		return lobby.test_tool(p_args);
+	}
+	if (test_tools && p_name == "test_voice_menu") {
+		// The voice menu without a headset: optional "press" (a card id), then its state.
+		if (p_args.contains("press")) {
+			voice_menu.activate(to_godot(p_args["press"].get<std::string>()));
+		}
+		json cards = json::array();
+		for (const auto &c : voice_menu.card_list().cards) {
+			cards.push_back({ { "id", to_std(c->id) }, { "title", to_std(c->title->get_text()) },
+					{ "subtitle", to_std(c->subtitle->get_text()) }, { "enabled", c->enabled } });
+		}
+		return { { { "open", voice_menu.is_open() }, { "cards", cards }, { "good", to_std(good_model.get_file()) },
+						 { "performance", to_std(perf_model.get_file()) } },
+			false };
 	}
 	if (test_tools && p_name == "test_tutorial") {
 		return tutorial.test_tool(p_args);

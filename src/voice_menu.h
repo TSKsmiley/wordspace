@@ -38,6 +38,9 @@ public:
 	void close();
 	bool is_open() const { return root != nullptr; }
 	void process(double p_delta);
+	// What pointing at a card and pulling the trigger does (tests press cards with it).
+	void activate(const godot::String &p_id);
+	const MenuCards &card_list() const { return cards; }
 
 	// Short readable name: en_US-ryan-high -> "Ryan (US, high quality)".
 	static godot::String display_name(const godot::String &p_voice);

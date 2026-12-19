@@ -60,6 +60,10 @@ struct LobbySetting {
 	std::vector<std::string> words; // spoken names, e.g. {"reduced motion", "comfort mode"}
 	std::function<bool()> get;
 	std::function<void(bool)> set;
+	// A card that opens something instead of switching on/off (e.g. the voice menu):
+	// pressing it calls action, and the card shows value() ("Ryan") under its title.
+	std::function<void()> action;
+	std::function<String()> value;
 };
 
 // What the lobby needs from world save/load. Each hook may be left empty: the
@@ -175,6 +179,13 @@ public:
 
 	String world_name() const { return current_world; }
 	static constexpr int WORLDS_PER_PAGE = 6;
+
+	// Redraw card texts (e.g. after the voice changed in the voice menu).
+	void refresh() {
+		if (root) {
+			refresh_cards();
+		}
+	}
 
 private:
 	void build();
