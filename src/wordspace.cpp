@@ -314,15 +314,8 @@ void Wordspace::_ready() {
 			return out;
 		};
 		vs.preview = [this](const String &p) { preview_voice(p); };
-		vs.good = [this]() { return good_model; };
-		vs.performance = [this]() { return perf_model; };
-		vs.assign = [this](const String &p, bool good) {
-			(good ? good_model : perf_model) = p;
-			save_voice_settings();
-			if (voice && good == voice_is_good) {
-				set_voice_quality(voice_is_good); // the voice in use changed: restart it
-			}
-		};
+		vs.current = [this]() { return voice ? (voice_is_good ? good_model : perf_model) : String(); };
+		vs.use = [this](const String &p) { choose_voice(p); };
 		vs.status = [this](const String &t) { set_status(t); };
 		voice_menu.setup(vs);
 	}
@@ -1322,7 +1315,8 @@ void Wordspace::setup_tts(const PackedStringArray &p_args) {
 	bool mute = false;
 	for (const String &a : p_args) {
 		if (a == "--mute") {
-			mute = true; // still resolve the voices, so the voice menu shows their roles
+			mute = true;
+			muted = true; // still resolve the voices, so the voice menu shows their roles
 		} else if (a.begins_with("--piper=")) {
 			piper_program = a.substr(8);
 		} else if (a.begins_with("--voice=")) {
@@ -1408,10 +1402,25 @@ json Wordspace::list_voices() const {
 	for (const String &f : files) {
 		if (f.ends_with(".onnx")) {
 			String full = voice_dir + String("/") + f;
-			out.push_back(json{ { "voice", to_std(f.get_basename()) }, { "current", full == (voice_is_good ? good_model : perf_model) } });
+			json v = { { "voice", to_std(f.get_basename()) }, { "current", full == (voice_is_good ? good_model : perf_model) } };
+			String about = wordspace::VoiceMenu::describe(f.get_basename());
+			if (!about.is_empty()) {
+				v["sounds_like"] = to_std(about);
+			}
+			out.push_back(v);
 		}
 	}
 	return out;
+}
+
+bool Wordspace::choose_voice(const String &p_model) {
+	good_model = p_model;
+	perf_model = p_model;
+	save_voice_settings();
+	if (!voice && muted) {
+		return true; // --mute: remember it, stay silent
+	}
+	return set_voice_quality(voice_is_good); // restart with the new voice
 }
 
 void Wordspace::preview_voice(const String &p_model) {
@@ -1580,13 +1589,13 @@ json Wordspace::tool_definitions() const {
 									 "Use it for \"take me there\" (the pointing hit point) or \"bring me to the table\"." },
 					{ "inputSchema", { { "type", "object" }, { "properties", { { "position", { { "type", "array" }, { "items", { { "type", "number" } } } } }, { "face_toward", { { "type", "array" }, { "items", { { "type", "number" } } } } } } }, { "required", json::array({ "position" }) } } } },
 			{ { "name", "open_voice_menu" },
-					{ "description", "Show the voice menu in front of the user, where they can hear every installed voice and pick the good and the performance voice." },
+					{ "description", "Show the voice menu in front of the user, where they can hear every installed voice and pick the one you speak with." },
 					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
 			{ { "name", "list_voices" },
 					{ "description", "List the installed voices. set_voice makes one the voice for the current quality (good or performance)." },
 					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
 			{ { "name", "set_voice" },
-					{ "description", "Change the voice your replies are spoken in, e.g. when the user says \"change your voice\" or names one. Use list_voices first." },
+					{ "description", "Change the voice your replies are spoken in (it replaces the voice for every quality and is remembered), e.g. when the user names one or asks for e.g. a British woman. Use list_voices first. If the user just finds your voice annoying, open_voice_menu so they can listen and pick." },
 					{ "inputSchema", { { "type", "object" },
 											 { "properties", { { "voice", { { "type", "string" }, { "description", "Voice name from list_voices, e.g. en_US-ryan-high." } } } } },
 											 { "required", json::array({ "voice" }) } } } },
@@ -1779,10 +1788,8 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 		if (!FileAccess::file_exists(path)) {
 			return { { { "error", "no such voice" }, { "voices", list_voices() } }, true };
 		}
-		// The voice becomes the one for the current quality.
-		(voice_is_good ? good_model : perf_model) = path;
-		bool ok = set_voice_quality(voice_is_good);
-		if (!ok) {
+		// The voice replaces both roles, so a quality switch never brings the old one back.
+		if (!choose_voice(path)) {
 			return { { { "error", "could not use that voice" }, { "voices", list_voices() } }, true };
 		}
 		return { { { "voice", v }, { "quality", voice_is_good ? "good" : "performance" } }, false };

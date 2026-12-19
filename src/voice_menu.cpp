@@ -23,6 +23,34 @@ String VoiceMenu::display_name(const String &p_voice) {
 	return vformat("%s (%s, %s)", speaker, region, q);
 }
 
+String VoiceMenu::describe(const String &p_voice) {
+	// The curated set tools/download_voices.sh installs: a mix of men and women and accents,
+	// all medium quality (or ryan-high) so they run on the Frame's CPU.
+	static const char *known[][2] = {
+		{ "en_US-amy-medium", "woman, American" },
+		{ "en_US-lessac-medium", "woman, American" },
+		{ "en_US-kristin-medium", "woman, American" },
+		{ "en_US-hfc_female-medium", "woman, American" },
+		{ "en_US-joe-medium", "man, American" },
+		{ "en_US-john-medium", "man, American" },
+		{ "en_US-norman-medium", "man, American, deep" },
+		{ "en_US-ryan-high", "man, American" },
+		{ "en_US-ryan-medium", "man, American" },
+		{ "en_US-libritts_r-medium", "woman, American" },
+		{ "en_GB-alba-medium", "woman, Scottish" },
+		{ "en_GB-cori-medium", "woman, British" },
+		{ "en_GB-jenny_dioco-medium", "woman, British" },
+		{ "en_GB-alan-medium", "man, British" },
+		{ "en_GB-northern_english_male-medium", "man, Northern English" },
+	};
+	for (const auto &k : known) {
+		if (p_voice == k[0]) {
+			return k[1];
+		}
+	}
+	return "";
+}
+
 bool VoiceMenu::is_menu_request(const std::string &p_text) {
 	std::string t;
 	for (char c : p_text) {
@@ -33,7 +61,8 @@ bool VoiceMenu::is_menu_request(const std::string &p_text) {
 		return false;
 	}
 	return has("menu") || has("choose") || has("pick") || has("select") || has("change") || has("switch") ||
-			has("other voice") || has("different voice") || has("voices");
+			has("other voice") || has("different voice") || has("voices") || has("annoying") || has("hate") ||
+			has("don t like") || has("do not like") || has("dislike") || has("new voice") || has("another voice");
 }
 
 void VoiceMenu::open() {
@@ -78,8 +107,8 @@ void VoiceMenu::build() {
 	// looking_at(fwd) points -Z away from the user, so the cards' fronts (+Z) face them.
 
 	cards.glow = 1.0;
-	const int cols = 3;
-	const double w = 0.5, h = 0.24, gap = 0.05;
+	const int cols = voices.size() > 9 ? 4 : 3;
+	const double w = 0.44, h = 0.22, gap = 0.04;
 	const int rows = (int)((voices.size() + cols - 1) / cols);
 	const double top = (rows + 1) * (h + gap) / 2.0;
 	for (size_t i = 0; i < voices.size(); i++) {
@@ -91,31 +120,27 @@ void VoiceMenu::build() {
 		int paren = name.find(" (");
 		MenuCard *card = cards.add(root, "voice:" + itos((int64_t)i), paren > 0 ? name.substr(0, paren) : name, "", Color(0.35, 0.75, 1.0),
 				Vector2(w, h), Transform3D(Basis(), Vector3(x, y, 0)));
-		details.push_back(paren > 0 ? name.substr(paren + 2).trim_suffix(")") : String());
+		String about = describe(voices[i].name);
+		details.push_back(!about.is_empty() ? about : (paren > 0 ? name.substr(paren + 2).trim_suffix(")") : String()));
 		fit(card, h);
 	}
 	double y = top - (rows + 0.5) * (h + gap) - 0.03;
 	const double aw = 0.5;
-	fit(cards.add(root, "good", "Good voice", "use on the PC", Color(0.45, 1.0, 0.55), Vector2(aw, h), Transform3D(Basis(), Vector3(-(aw + gap), y, 0))), h);
-	fit(cards.add(root, "performance", "Performance", "use on the Frame", Color(1.0, 0.75, 0.3), Vector2(aw, h), Transform3D(Basis(), Vector3(0, y, 0))), h);
-	fit(cards.add(root, "close", "Close", "", Color(0.75, 0.75, 0.85), Vector2(aw, h), Transform3D(Basis(), Vector3(aw + gap, y, 0))), h);
+	fit(cards.add(root, "use", "Use this voice", "", Color(0.45, 1.0, 0.55), Vector2(aw, h), Transform3D(Basis(), Vector3(-(aw + gap) / 2.0, y, 0))), h);
+	fit(cards.add(root, "close", "Close", "", Color(0.75, 0.75, 0.85), Vector2(aw, h), Transform3D(Basis(), Vector3((aw + gap) / 2.0, y, 0))), h);
 	refresh();
 }
 
 void VoiceMenu::refresh() {
-	String good = links.good ? links.good() : String();
-	String perf = links.performance ? links.performance() : String();
+	String current = links.current ? links.current() : String();
 	for (size_t i = 0; i < voices.size(); i++) {
 		MenuCard *c = cards.find("voice:" + itos((int64_t)i));
 		if (!c) {
 			continue;
 		}
 		String role;
-		if (voices[i].path == good) {
-			role = "good voice";
-		}
-		if (voices[i].path == perf) {
-			role += String(role.is_empty() ? "" : " + ") + "performance voice";
+		if (voices[i].path == current) {
+			role = "in use";
 		}
 		if (voices[i].path == selected) {
 			role = String("> listening") + (role.is_empty() ? String() : " / " + role);
@@ -123,8 +148,7 @@ void VoiceMenu::refresh() {
 		c->subtitle->set_text(i < details.size() ? details[i] + (role.is_empty() ? String() : "\n" + role) : role);
 		c->title->set_modulate(voices[i].path == selected ? Color(1.0, 0.95, 0.6) : Color(0.95, 0.97, 1.0));
 	}
-	cards.set_enabled(cards.find("good"), !selected.is_empty());
-	cards.set_enabled(cards.find("performance"), !selected.is_empty());
+	cards.set_enabled(cards.find("use"), !selected.is_empty() && selected != current);
 }
 
 void VoiceMenu::process(double p_delta) {
@@ -150,13 +174,13 @@ void VoiceMenu::process(double p_delta) {
 				links.preview(selected);
 			}
 			if (links.status) {
-				links.status(display_name(voices[i].name) + ": now pick good or performance");
+				links.status(display_name(voices[i].name) + ": press Use this voice to keep it");
 			}
 		}
-	} else if ((chosen == "good" || chosen == "performance") && !selected.is_empty() && links.assign) {
-		links.assign(selected, chosen == "good");
+	} else if (chosen == "use" && !selected.is_empty() && links.use) {
+		links.use(selected);
 		if (links.status) {
-			links.status(vformat("Saved as the %s voice", chosen));
+			links.status("Claude now speaks with " + display_name(selected.get_file().get_basename()));
 		}
 	}
 	refresh();

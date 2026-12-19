@@ -74,6 +74,7 @@ private:
 	void flush_queued_requests();
 	void setup_tts(const PackedStringArray &p_args);
 	bool set_voice_quality(bool p_good);
+	bool choose_voice(const String &p_model); // the user's chosen voice, for both qualities; saved
 	void preview_voice(const String &p_model);
 	void save_voice_settings();
 	String voice_path(const String &p_name) const;
@@ -191,6 +192,7 @@ private:
 	void set_play_mode(bool p_play, const String &p_why);
 	void update_modes(double p_delta);
 	bool voice_is_good = false;
+	bool muted = false; // --mute
 	String piper_program, voice_dir, good_model, perf_model;
 	AudioStreamPlayer *voice_player = nullptr;
 	Ref<AudioStreamGeneratorPlayback> voice_playback;

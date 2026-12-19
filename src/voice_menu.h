@@ -1,7 +1,9 @@
 // The voice menu: a panel of cards, one per installed piper voice. Point at a
-// voice and pull the trigger (click on flatscreen) to hear it; then pick "Use as
-// good voice" or "Use as performance voice". Open it by saying "voice menu" (or
-// "choose a voice"), from the lobby too, or Claude opens it with open_voice_menu.
+// voice and pull the trigger (click on flatscreen) to hear it; then press "Use
+// this voice". The chosen voice replaces both the good (PC) and performance
+// (Frame) voice, so switching quality never brings back a voice the user
+// disliked. Open it by saying "voice menu" / "change your voice" / "I don't like
+// your voice", from the lobby too, or Claude opens it with open_voice_menu.
 // The choice is saved in user://settings.cfg. Runs the same on the Frame.
 #pragma once
 
@@ -26,9 +28,8 @@ public:
 		godot::Node3D *head = nullptr;
 		std::function<std::vector<Voice>()> list;
 		std::function<void(const godot::String &)> preview; // speak a sample with this .onnx
-		std::function<godot::String()> good; // current good / performance .onnx
-		std::function<godot::String()> performance;
-		std::function<void(const godot::String &, bool)> assign; // (path, as_good)
+		std::function<godot::String()> current; // the .onnx speaking now
+		std::function<void(const godot::String &)> use; // make this .onnx Claude's voice
 		std::function<void(const godot::String &)> status;
 	};
 
@@ -40,6 +41,8 @@ public:
 
 	// Short readable name: en_US-ryan-high -> "Ryan (US, high quality)".
 	static godot::String display_name(const godot::String &p_voice);
+	// What the voice sounds like, for the curated voices ("woman, American"), else "".
+	static godot::String describe(const godot::String &p_voice);
 	// "voice menu", "choose a voice", "change your voice", "pick a voice" ...
 	static bool is_menu_request(const std::string &p_text);
 
@@ -52,7 +55,7 @@ private:
 	godot::Node3D *root = nullptr;
 	MenuCards cards;
 	std::vector<Voice> voices;
-	std::vector<String> details; // "US, medium" per voice card
+	std::vector<godot::String> details; // "woman, American" per voice card
 	godot::String selected; // path of the voice last previewed
 };
 
