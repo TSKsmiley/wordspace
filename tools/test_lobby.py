@@ -197,7 +197,15 @@ try:
     s = wait_for(lambda: (lambda x: x if not x["active"] and not x["fading"] else None)(lobby()))
     check(s and not s["active"], "pressing the Tutorial pedestal button starts the tutorial", s)
     t = tut()
-    check(t["active"] and t["step"] == "talk", "tutorial starts at 'talk'", t)
+    check(t["active"] and t["step"] == "hello", "tutorial starts at 'hello'", t)
+    check(t["talk_hints"] == 2 and not t["talk_hint"], "talk-button hints exist on both controllers, hidden on flatscreen", t)
+    t = tut("show_talk_hint", on=True)
+    check(t["talk_hint"], "the talk-button hint shows on the 'hello' step", t)
+    pose, _ = tool("get_user_pose")
+    rh = pose["right_hand"]["position"] if isinstance(pose, dict) and "right_hand" in pose else None
+    if rh:
+        time.sleep(0.3)
+        screenshot("talk_hint.jpg", **{"from": "custom", "position": [rh[0] + 0.12, rh[1] + 0.14, rh[2] + 0.22], "look_at": [rh[0], rh[1] + 0.04, rh[2] + 0.04]})
     objs, _ = tool("list_objects")
     check(objs == [], "the tutorial starts in an empty world", objs)
     # narration: a Voice button on the panel turns reading the steps aloud off and on
@@ -222,6 +230,15 @@ try:
         t = wait_for(lambda: (lambda x: x if x["step"] == expect else None)(tut()), 2.0)
         check(t and t["step"] == expect, f"tutorial moves on to '{expect}'", tut())
 
+    # hello: just talking to Claude
+    tut("turn_done")
+    check(not tut()["completed"], "'hello' needs the user to say something", tut())
+    tut("request", text="hello")
+    tut("turn_done")
+    t = tut()
+    check(t["completed"] and not t["talk_hint"], "'hello' completes when Claude answers; the hint hides", t)
+    advance("talk")
+    check(tut()["talk_hint"], "the talk-button hint shows again on 'talk'", tut())
     # talk: the rug
     turn("look around", [("list_objects", {})])
     check(not tut()["completed"], "a look-only turn does not complete 'talk'", tut())

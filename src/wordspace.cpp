@@ -419,6 +419,8 @@ void Wordspace::setup_lobby(const PackedStringArray &p_args) {
 	ts.root = this;
 	ts.head = camera;
 	ts.objects = objects_root;
+	ts.left_hand = left_hand;
+	ts.right_hand = right_hand;
 	ts.status_panel = status_label;
 	ts.reply_panel = reply_label;
 	ts.xr = xr_active;

@@ -32,6 +32,8 @@ public:
 	struct Setup {
 		Node3D *root = nullptr; // the Wordspace node; the panel goes under it, outside Objects
 		Node3D *head = nullptr;
+		Node3D *left_hand = nullptr; // controller aim poses: the talk-button hint goes on them (VR)
+		Node3D *right_hand = nullptr;
 		Node3D *objects = nullptr; // watched for switches and lights changing
 		Node3D *status_panel = nullptr; // right wrist (VR) / bottom of the view (flatscreen)
 		Node3D *reply_panel = nullptr; // left wrist / top of the view
@@ -45,6 +47,7 @@ public:
 	};
 
 	enum class Check {
+		Reply, // the user talked to Claude and Claude answered
 		AnyChange, // Claude changed the world
 		There, // ... after "there"/"here" with pointing
 		This, // ... after "this"/"that" pointing at an object
@@ -95,6 +98,8 @@ private:
 	void update_speech();
 	bool voice_busy() const;
 	void update_voice_button();
+	void build_talk_hints();
+	void update_talk_hints();
 	String step_text(const Step &p_s) const;
 
 	Setup links;
@@ -105,6 +110,13 @@ private:
 	godot::Ref<godot::StandardMaterial3D> accent_mat;
 	std::vector<godot::Ref<godot::StandardMaterial3D>> dots;
 	MenuCards buttons;
+	// An arrow and a glowing ring on each controller, over the push-to-talk button.
+	std::vector<Node3D *> talk_hints;
+	std::vector<Node3D *> talk_arrows;
+	godot::Ref<godot::StandardMaterial3D> hint_mat;
+	godot::Ref<godot::StandardMaterial3D> glow_mat;
+	bool force_talk_hint = false; // test tool: show the hint on flatscreen too
+	bool requested = false; // the user said something this turn
 	int step = 0;
 	bool done_flash = false; // step completed, moving on shortly
 	double next_at = -1.0;

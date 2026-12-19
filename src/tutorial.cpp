@@ -6,6 +6,8 @@
 #include <godot_cpp/classes/light3d.hpp>
 
 #include <godot_cpp/classes/box_mesh.hpp>
+#include <godot_cpp/classes/cylinder_mesh.hpp>
+#include <godot_cpp/classes/torus_mesh.hpp>
 #include <godot_cpp/classes/sphere_mesh.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -47,9 +49,12 @@ const Color GREEN(0.3, 1.0, 0.6);
 
 const std::vector<Tutorial::Step> &Tutorial::steps() {
 	static const std::vector<Step> s = {
-		{ "talk", "Talk to me",
-				"We're building a living room. Hold B or Y on either controller and say \"put a cosy rug in the middle of the floor\". Let go when you're done.",
-				"We're building a living room. Hold Space and say \"put a cosy rug in the middle of the floor\". Let go when you're done.", Check::AnyChange },
+		{ "hello", "Say hello",
+				"Hold the glowing B or Y button and say \"hello\". Let go when you're done.",
+				"Hold Space and say \"hello\". Let go when you're done.", Check::Reply },
+		{ "talk", "Ask for something",
+				"We're building a living room. Hold the button again and say \"put a cosy rug in the middle of the floor\".",
+				"We're building a living room. Hold Space again and say \"put a cosy rug in the middle of the floor\".", Check::AnyChange },
 		{ "sofa", "Point and say \"there\"",
 				"Point a controller at the floor and say \"put a sofa there\". I see where you point as you say the word.",
 				"Aim the crosshair at the floor and say \"put a sofa there\". I see where you aim as you say the word.", Check::There },
@@ -110,6 +115,15 @@ void Tutorial::stop() {
 	}
 	buttons.clear();
 	dots.clear();
+	for (Node3D *h : talk_hints) {
+		if (h->get_parent()) {
+			h->get_parent()->remove_child(h);
+		}
+		h->queue_free();
+	}
+	talk_hints.clear();
+	talk_arrows.clear();
+	force_talk_hint = false;
 	panel->get_parent()->remove_child(panel);
 	panel->queue_free();
 	panel = nullptr;
@@ -208,6 +222,115 @@ void Tutorial::build_panel() {
 		c->title->set_position(Vector3(0, -0.012, 0.02)); // centred: no subtitle
 	}
 	update_voice_button();
+	build_talk_hints();
+}
+
+void Tutorial::build_talk_hints() {
+	// Where B and Y sit on the controller, from its aim pose (fingers forward, -Z):
+	// on the top face, a few centimetres back from the tip. The ring is big enough
+	// to cover the button even if it is off by a centimetre or two.
+	const Vector3 button(0.0, 0.02, 0.05);
+	hint_mat.instantiate();
+	hint_mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+	hint_mat->set_albedo(AMBER);
+	hint_mat->set_flag(BaseMaterial3D::FLAG_DISABLE_DEPTH_TEST, true); // seen through the controller model
+	hint_mat->set_render_priority(10);
+	glow_mat.instantiate();
+	glow_mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+	glow_mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+	glow_mat->set_blend_mode(BaseMaterial3D::BLEND_MODE_ADD);
+	glow_mat->set_albedo(Color(1.0, 0.75, 0.3, 0.9));
+	glow_mat->set_flag(BaseMaterial3D::FLAG_DISABLE_DEPTH_TEST, true);
+	glow_mat->set_render_priority(10);
+	for (Node3D *hand : { links.left_hand, links.right_hand }) {
+		if (!hand) {
+			continue;
+		}
+		bool left = hand == links.left_hand;
+		Node3D *hint = memnew(Node3D);
+		hint->set_name("TutorialTalkHint");
+		hint->set_position(button);
+		hint->set_visible(false);
+		hand->add_child(hint);
+		talk_hints.push_back(hint);
+
+		// The glow: a bright ring and a soft disc over the button.
+		MeshInstance3D *ring = memnew(MeshInstance3D);
+		Ref<TorusMesh> tm;
+		tm.instantiate();
+		tm->set_inner_radius(0.011);
+		tm->set_outer_radius(0.016);
+		ring->set_mesh(tm);
+		ring->set_material_override(hint_mat);
+		hint->add_child(ring);
+		MeshInstance3D *disc = memnew(MeshInstance3D);
+		Ref<CylinderMesh> dm;
+		dm.instantiate();
+		dm->set_top_radius(0.012);
+		dm->set_bottom_radius(0.012);
+		dm->set_height(0.002);
+		disc->set_mesh(dm);
+		disc->set_material_override(glow_mat);
+		hint->add_child(disc);
+
+		// An arrow above it, pointing down at the button, bobbing.
+		Node3D *arrow = memnew(Node3D);
+		arrow->set_position(Vector3(0, 0.05, 0));
+		hint->add_child(arrow);
+		talk_arrows.push_back(arrow);
+		MeshInstance3D *head = memnew(MeshInstance3D);
+		Ref<CylinderMesh> hm;
+		hm.instantiate();
+		hm->set_top_radius(0.0);
+		hm->set_bottom_radius(0.012);
+		hm->set_height(0.02);
+		head->set_mesh(hm);
+		head->set_material_override(hint_mat);
+		head->set_rotation_degrees(Vector3(180, 0, 0)); // tip down
+		head->set_position(Vector3(0, -0.012, 0));
+		arrow->add_child(head);
+		MeshInstance3D *shaft = memnew(MeshInstance3D);
+		Ref<CylinderMesh> sm;
+		sm.instantiate();
+		sm->set_top_radius(0.004);
+		sm->set_bottom_radius(0.004);
+		sm->set_height(0.025);
+		shaft->set_mesh(sm);
+		shaft->set_material_override(hint_mat);
+		shaft->set_position(Vector3(0, 0.01, 0));
+		arrow->add_child(shaft);
+
+		Label3D *l = memnew(Label3D);
+		l->set_name("label");
+		l->set_text(left ? "Hold Y to talk" : "Hold B to talk");
+		l->set_font_size(32);
+		l->set_outline_size(8);
+		l->set_pixel_size(0.0006);
+		l->set_billboard_mode(BaseMaterial3D::BILLBOARD_ENABLED);
+		l->set_draw_flag(Label3D::FLAG_DISABLE_DEPTH_TEST, true);
+		l->set_render_priority(11);
+		l->set_modulate(Color(1.0, 0.85, 0.55));
+		l->set_position(Vector3(0, 0.04, 0));
+		arrow->add_child(l);
+	}
+}
+
+void Tutorial::update_talk_hints() {
+	const Step &s = steps()[step];
+	bool show = (links.xr || force_talk_hint) && !done_flash && (std::string(s.id) == "hello" || std::string(s.id) == "talk");
+	double pulse = 0.5 + 0.5 * std::sin(t * 5.0);
+	for (Node3D *h : talk_hints) {
+		h->set_visible(show);
+	}
+	if (!show) {
+		return;
+	}
+	for (Node3D *a : talk_arrows) {
+		a->set_position(Vector3(0, 0.045 + 0.012 * std::sin(t * 4.0), 0));
+	}
+	glow_mat->set_albedo(Color(1.0, 0.75, 0.3, 0.35 + 0.6 * pulse));
+	Color c = AMBER.lerp(Color(1, 1, 0.85), pulse * 0.6);
+	hint_mat->set_albedo(c);
 }
 
 void Tutorial::update_voice_button() {
@@ -395,6 +518,7 @@ void Tutorial::process(double p_delta) {
 	}
 
 	update_speech();
+	update_talk_hints();
 
 	String chosen = buttons.process(p_delta);
 	if (chosen == "voice") {
@@ -499,6 +623,7 @@ void Tutorial::on_request(const String &p_text, const json &p_pointing, const js
 			}
 		}
 	}
+	requested = true;
 	if (p_hands.is_array() && !p_hands.empty()) {
 		turn.hands = true;
 	}
@@ -507,6 +632,8 @@ void Tutorial::on_request(const String &p_text, const json &p_pointing, const js
 bool Tutorial::check_turn() const {
 	const Step &s = steps()[step];
 	switch (s.check) {
+		case Check::Reply:
+			return requested;
 		case Check::AnyChange:
 			return turn.changed;
 		case Check::There:
@@ -546,10 +673,14 @@ void Tutorial::on_turn_done(bool p_error) {
 	if (!panel) {
 		return;
 	}
+	if (!satisfied && !p_error && check_turn()) {
+		satisfied = true; // the "hello" step: any answered request
+	}
 	if (satisfied && !done_flash) {
 		complete();
 	}
 	turn = Turn();
+	requested = false;
 }
 
 json Tutorial::context() const {
@@ -573,6 +704,8 @@ json Tutorial::state() const {
 		j["skip_label"] = to_std(const_cast<MenuCards &>(buttons).find("skip")->title->get_text());
 		j["voice_label"] = to_std(const_cast<MenuCards &>(buttons).find("voice")->title->get_text());
 		j["queued_speech"] = (int)speech.size();
+		j["talk_hint"] = !talk_hints.empty() && talk_hints[0]->is_visible();
+		j["talk_hints"] = (int)talk_hints.size();
 		Vector3 p = panel->get_global_position();
 		j["panel_position"] = { p.x, p.y, p.z };
 	}
@@ -597,6 +730,9 @@ ToolResult Tutorial::test_tool(const json &p_args) {
 		// Skip the "Nice!" pause and the wait for the voice.
 		next_at = t;
 		done_at = t - MAX_WAIT - 1.0;
+	} else if (action == "show_talk_hint") {
+		force_talk_hint = p_args.value("on", true);
+		update_talk_hints();
 	} else if (action == "narrate") {
 		set_narrate(p_args.value("on", true));
 	} else if (action == "press") {
