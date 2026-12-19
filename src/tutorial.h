@@ -113,7 +113,11 @@ private:
 	// A blue ring over the talk button and a label on a springy line, per controller.
 	struct TalkHint {
 		Node3D *root = nullptr; // on the controller, at the button
-		godot::MeshInstance3D *ping = nullptr;
+		Node3D *hand = nullptr;
+		godot::MeshInstance3D *dot = nullptr; // where the button should be, until the real one is found
+		godot::MeshInstance3D *button = nullptr; // the controller model's own B/Y part, glowing
+		uint64_t button_id = 0;
+		double next_search = 0.0;
 		godot::MeshInstance3D *line = nullptr;
 		Node3D *badge = nullptr; // top level: moved by the spring
 		Vector3 pos, vel;
@@ -123,7 +127,9 @@ private:
 	std::vector<TalkHint> talk_hints;
 	godot::Ref<godot::StandardMaterial3D> hint_mat;
 	godot::Ref<godot::StandardMaterial3D> glow_mat;
-	godot::Ref<godot::StandardMaterial3D> ping_mat;
+	godot::Ref<godot::StandardMaterial3D> button_glow;
+	bool logged_model_parts = false;
+	godot::MeshInstance3D *find_button(Node3D *p_hand, bool p_left);
 	bool force_talk_hint = false; // test tool: show the hint on flatscreen too
 	bool requested = false; // the user said something this turn
 	int step = 0;

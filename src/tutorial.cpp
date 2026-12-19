@@ -4,6 +4,7 @@
 #include "world_tools.h"
 
 #include <godot_cpp/classes/light3d.hpp>
+#include <godot_cpp/core/object.hpp>
 
 #include <godot_cpp/classes/box_mesh.hpp>
 #include <godot_cpp/classes/cylinder_mesh.hpp>
@@ -119,6 +120,9 @@ void Tutorial::stop() {
 	buttons.clear();
 	dots.clear();
 	for (TalkHint &h : talk_hints) {
+		if (h.button && ObjectDB::get_instance(h.button_id) == h.button) {
+			h.button->set_material_overlay(Ref<Material>());
+		}
 		if (h.root->get_parent()) {
 			h.root->get_parent()->remove_child(h.root);
 		}
@@ -251,7 +255,9 @@ void Tutorial::build_talk_hints() {
 	};
 	hint_mat = unshaded(HINT, false);
 	glow_mat = unshaded(Color(HINT_GLOW, 0.6), true);
-	ping_mat = unshaded(Color(HINT_GLOW, 0.0), true);
+	// Over the real button: drawn on top of its own material, adding blue light.
+	button_glow = unshaded(Color(HINT_GLOW, 0.6), true);
+	button_glow->set_flag(BaseMaterial3D::FLAG_DISABLE_DEPTH_TEST, false);
 	Ref<StandardMaterial3D> panel_mat = unshaded(Color(0.04, 0.06, 0.1, 0.82), false);
 	panel_mat->set_render_priority(11);
 	for (Node3D *hand : { links.left_hand, links.right_hand }) {
@@ -267,23 +273,21 @@ void Tutorial::build_talk_hints() {
 		h.root->set_visible(false);
 		hand->add_child(h.root);
 
-		auto ring = [&](double r, double thick, const Ref<StandardMaterial3D> &mat) {
-			MeshInstance3D *mi = memnew(MeshInstance3D);
-			Ref<TorusMesh> tm;
-			tm.instantiate();
-			tm->set_inner_radius(r - thick / 2);
-			tm->set_outer_radius(r + thick / 2);
-			tm->set_rings(48);
-			tm->set_ring_segments(6);
-			mi->set_mesh(tm);
-			mi->set_material_override(mat);
-			mi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
-			h.root->add_child(mi);
-			return mi;
-		};
-		ring(0.012, 0.0012, hint_mat); // crisp line
-		ring(0.012, 0.006, glow_mat); // soft glow, pulsing
-		h.ping = ring(0.012, 0.0008, ping_mat); // a ripple spreading out
+		// The button itself glows: the controller model's B/Y part gets a glowing
+		// overlay once it is found (see update_talk_hints). Until then, or if the
+		// runtime's model has no such part, a soft glowing dot sits where it should be.
+		h.dot = memnew(MeshInstance3D);
+		Ref<SphereMesh> dm;
+		dm.instantiate();
+		dm->set_radius(0.0075);
+		dm->set_height(0.004);
+		dm->set_radial_segments(24);
+		dm->set_rings(6);
+		h.dot->set_mesh(dm);
+		h.dot->set_material_override(glow_mat);
+		h.dot->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+		h.root->add_child(h.dot);
+		h.hand = hand;
 
 		// The line: a unit cylinder stretched between the button and the label each frame.
 		h.line = memnew(MeshInstance3D);
@@ -338,6 +342,69 @@ void Tutorial::build_talk_hints() {
 	}
 }
 
+MeshInstance3D *Tutorial::find_button(Node3D *p_hand, bool p_left) {
+	// The runtime's controller model (XR_EXT_render_model) is a glTF scene under
+	// the hand; its parts are named by the vendor. Look for the B (right) or Y
+	// (left) button by name: "b_button", "button_b", "ButtonB", "y", ...
+	if (!p_hand) {
+		return nullptr;
+	}
+	Node *model = p_hand->find_child("ControllerModel", false, false);
+	if (!model || model->get_child_count() == 0) {
+		return nullptr;
+	}
+	const String want = p_left ? "y" : "b";
+	MeshInstance3D *found = nullptr;
+	PackedStringArray names;
+	std::vector<Node *> stack = { model };
+	while (!stack.empty() && names.size() < 200) {
+		Node *n = stack.back();
+		stack.pop_back();
+		for (int i = n->get_child_count() - 1; i >= 0; i--) {
+			stack.push_back(n->get_child(i));
+		}
+		names.push_back(n->get_name());
+		// Split "ButtonB" / "button_b" / "b-button" into lowercase words.
+		String name = n->get_name();
+		String spaced;
+		for (int i = 0; i < name.length(); i++) {
+			char32_t c = name[i];
+			if (i > 0 && c >= 'A' && c <= 'Z' && name[i - 1] >= 'a' && name[i - 1] <= 'z') {
+				spaced += " ";
+			}
+			spaced += String::chr(c);
+		}
+		PackedStringArray words = spaced.to_lower().replace("_", " ").replace("-", " ").replace("/", " ").replace(".", " ").split(" ", false);
+		bool letter = words.has(want) || words.has(want + String("button")) || words.has(String("button") + want);
+		if (!found && letter) {
+			// The part itself, or the first mesh under it.
+			Node *m = n;
+			std::vector<Node *> sub = { n };
+			MeshInstance3D *mesh = nullptr;
+			while (!sub.empty() && !mesh) {
+				Node *x = sub.back();
+				sub.pop_back();
+				mesh = Object::cast_to<MeshInstance3D>(x);
+				for (int i = x->get_child_count() - 1; i >= 0; i--) {
+					sub.push_back(x->get_child(i));
+				}
+			}
+			(void)m;
+			found = mesh;
+		}
+	}
+	if (!logged_model_parts) {
+		logged_model_parts = true;
+		UtilityFunctions::print("[tutorial] controller model parts: " + String(", ").join(names));
+	}
+	UtilityFunctions::print(found ? vformat("[tutorial] %s button found in the controller model: %s", want.to_upper(), found->get_name())
+								  : vformat("[tutorial] no %s button in the controller model; showing a glowing dot instead", want.to_upper()));
+	if (!found) {
+		return nullptr;
+	}
+	return found;
+}
+
 void Tutorial::update_talk_hints(double p_delta) {
 	const Step &s = steps()[step];
 	bool show = (links.xr || force_talk_hint) && !done_flash && (std::string(s.id) == "hello" || std::string(s.id) == "talk");
@@ -349,22 +416,35 @@ void Tutorial::update_talk_hints(double p_delta) {
 			h.settled = false;
 		}
 		h.root->set_visible(vis);
+		if (!vis && h.button && ObjectDB::get_instance(h.button_id) == h.button) {
+			h.button->set_material_overlay(Ref<Material>());
+			h.button = nullptr;
+		}
 	}
 	if (!show) {
 		return;
 	}
 	double pulse = 0.5 + 0.5 * std::sin(t * 4.0);
-	double ping = std::fmod(t, 1.4) / 1.4; // 0..1, once every 1.4 s
-	ping_mat->set_albedo(Color(HINT_GLOW, 0.9 * (1.0 - ping) * (1.0 - ping)));
-	glow_mat->set_albedo(Color(HINT_GLOW, 0.25 + 0.45 * pulse));
+	glow_mat->set_albedo(Color(HINT_GLOW, 0.45 + 0.5 * pulse));
+	button_glow->set_albedo(Color(HINT_GLOW, 0.5 + 0.5 * pulse));
 	Vector3 eye = links.head ? links.head->get_global_position() : Vector3(0, 1.6, 0);
 	double dt = std::min(p_delta, 1.0 / 30.0);
 	for (TalkHint &h : talk_hints) {
 		if (!h.root->is_visible_in_tree()) {
 			continue;
 		}
-		double sc = 1.0 + ping * 1.5;
-		h.ping->set_scale(Vector3(sc, 1, sc));
+		if (h.button && ObjectDB::get_instance(h.button_id) != h.button) {
+			h.button = nullptr; // the model was replaced: look again
+		}
+		if (!h.button && t >= h.next_search) {
+			h.next_search = t + 1.0; // the runtime's model can load late
+			h.button = find_button(h.hand, h.left);
+			if (h.button) {
+				h.button_id = h.button->get_instance_id();
+				h.button->set_material_overlay(button_glow);
+			}
+		}
+		h.dot->set_visible(h.button == nullptr);
 
 		// Where the label wants to be: above the controller and out to its side.
 		Transform3D bx = h.root->get_global_transform();
@@ -784,6 +864,11 @@ json Tutorial::state() const {
 		j["queued_speech"] = (int)speech.size();
 		j["talk_hint"] = !talk_hints.empty() && talk_hints.back().root->is_visible();
 		j["talk_hints"] = (int)talk_hints.size();
+		if (!talk_hints.empty()) {
+			const TalkHint &h = talk_hints.back();
+			j["talk_button"] = h.button ? to_std(String(h.button->get_name())) : std::string();
+			j["talk_dot"] = h.dot->is_visible();
+		}
 		Vector3 p = panel->get_global_position();
 		j["panel_position"] = { p.x, p.y, p.z };
 	}
@@ -808,6 +893,25 @@ ToolResult Tutorial::test_tool(const json &p_args) {
 		// Skip the "Nice!" pause and the wait for the voice.
 		next_at = t;
 		done_at = t - MAX_WAIT - 1.0;
+	} else if (action == "fake_controller_model") {
+		// A stand-in for the runtime's model on the right hand, with a B button part.
+		if (links.right_hand && !links.right_hand->find_child("ControllerModel", false, false)) {
+			Node3D *m = memnew(Node3D);
+			m->set_name("ControllerModel");
+			links.right_hand->add_child(m);
+			Node3D *root = memnew(Node3D);
+			root->set_name("Controller_R");
+			m->add_child(root);
+			MeshInstance3D *b = memnew(MeshInstance3D);
+			b->set_name("ButtonB");
+			Ref<SphereMesh> sm;
+			sm.instantiate();
+			sm->set_radius(0.006);
+			sm->set_height(0.006);
+			b->set_mesh(sm);
+			b->set_position(Vector3(0.0, 0.02, 0.05));
+			root->add_child(b);
+		}
 	} else if (action == "show_talk_hint") {
 		force_talk_hint = p_args.value("on", true);
 		update_talk_hints(0.0);
