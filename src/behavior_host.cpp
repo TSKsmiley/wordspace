@@ -683,7 +683,9 @@ TickWindow tick_window(const Behavior *p_b, double p_now, double p_seconds) {
 	int64_t now_sec = (int64_t)p_now;
 	int64_t first = (int64_t)std::floor(p_now - p_seconds);
 	for (const Behavior::PerfBucket &b : p_b->perf_buckets) {
-		if (b.sec >= first && b.sec <= now_sec && b.ticks > 0) {
+		// Whole-second buckets: one that started before the window counts only if it has samples inside
+		// it (a behavior paused just before a fresh measurement must show no ticks).
+		if (b.sec >= first && b.sec <= now_sec && b.ticks > 0 && b.last >= p_now - p_seconds) {
 			w.sum_usec += b.sum_usec;
 			w.max_usec = std::max(w.max_usec, b.max_usec);
 			w.ticks += b.ticks;

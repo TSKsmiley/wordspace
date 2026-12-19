@@ -105,6 +105,7 @@ public:
 		int ticks = 0;
 		double bg_usec = 0.0; // background work finished in this second (worker threads)
 		int bg_tasks = 0;
+		double last = -1.0; // uptime of the newest sample, so a window can skip a second that ended before it
 	};
 	PerfBucket perf_buckets[PERF_SECONDS];
 	void record_tick(double p_uptime, double p_usec) {
@@ -114,6 +115,7 @@ public:
 			b = PerfBucket();
 			b.sec = sec;
 		}
+		b.last = p_uptime;
 		b.sum_usec += p_usec;
 		b.max_usec = p_usec > b.max_usec ? p_usec : b.max_usec;
 		b.ticks++;
@@ -125,6 +127,7 @@ public:
 			b = PerfBucket();
 			b.sec = sec;
 		}
+		b.last = p_uptime;
 		return b;
 	}
 	// Background tasks in flight (main thread only); waited for before the behavior is freed.
