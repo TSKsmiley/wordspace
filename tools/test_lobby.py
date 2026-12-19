@@ -201,11 +201,15 @@ try:
     check(t["talk_hints"] == 2 and not t["talk_hint"], "talk-button hints exist on both controllers, hidden on flatscreen", t)
     t = tut("show_talk_hint", on=True)
     check(t["talk_hint"], "the talk-button hint shows on the 'hello' step", t)
+    check(t["talk_dot"] and not t["talk_button"], "without a controller model a glowing dot marks the button", t)
     pose, _ = tool("get_user_pose")
     rh = pose["right_hand"]["position"] if isinstance(pose, dict) and "right_hand" in pose else None
     if rh:
         time.sleep(1.0)
         screenshot("talk_hint.jpg", **{"from": "custom", "position": [rh[0] + 0.06, rh[1] + 0.12, rh[2] + 0.26], "look_at": [rh[0] + 0.03, rh[1] + 0.06, rh[2] + 0.04]})
+    tut("fake_controller_model")
+    t = wait_for(lambda: (lambda x: x if x.get("talk_button") else None)(tut()), 2.5)
+    check(t and t["talk_button"] == "ButtonB" and not t["talk_dot"], "the controller model's own B button glows instead", tut())
     objs, _ = tool("list_objects")
     check(objs == [], "the tutorial starts in an empty world", objs)
     # narration: a Voice button on the panel turns reading the steps aloud off and on
