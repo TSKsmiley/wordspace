@@ -121,7 +121,7 @@ try:
     # ---- the lobby at startup
     s = lobby()
     check(s["active"], "lobby is shown at startup", s)
-    check([c["id"] for c in s["cards"]] == ["continue", "worlds", "new", "tutorial", "exit"], "five cards in order", s)
+    check([c["id"] for c in s["cards"]] == ["continue", "worlds", "new", "tutorial", "settings", "exit"], "six cards in order", s)
     check(not s["cards"][1]["enabled"] and "No saved worlds" in s["cards"][1]["subtitle"], "Worlds is disabled with no saved world", s)
     check(not s["can_continue"] and not s["cards"][0]["enabled"], "Continue is disabled with no saved world", s)
     check("No saved world" in s["cards"][0]["subtitle"], "Continue says there is no saved world", s)

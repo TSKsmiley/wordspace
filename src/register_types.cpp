@@ -28,6 +28,7 @@ void initialize_wordspace_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(PrefabTV);
 	GDREGISTER_CLASS(PrefabPowerButton);
 	GDREGISTER_CLASS(PrefabMovement);
+	GDREGISTER_CLASS(PrefabTeleport);
 	GDREGISTER_CLASS(Wordspace);
 }
 

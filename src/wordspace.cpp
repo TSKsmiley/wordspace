@@ -406,6 +406,23 @@ void Wordspace::setup_lobby(const PackedStringArray &p_args) {
 	ls.slots.current_name = [this]() { return to_godot(world_tools.world_name()); };
 	ls.slots.save_current = [this](std::string &err) { return world_tools.save_autosave_now(err); };
 	ls.slots.set_saving = [this](bool on) { world_tools.set_saving_enabled(on); };
+	{
+		// Comfort: reduced motion (settings.cfg [comfort] reduced_motion).
+		Ref<ConfigFile> cfg;
+		cfg.instantiate();
+		if (cfg->load("user://settings.cfg") == OK) {
+			wordspace::Locomotion::reduced_motion = cfg->get_value("comfort", "reduced_motion", false);
+		}
+		wordspace::LobbySetting rm;
+		rm.id = "reduced_motion";
+		rm.title = "Reduced motion";
+		rm.on_text = "The stick moves a ghost of you.\nLet go and you jump there.";
+		rm.off_text = "The stick moves you smoothly.\nTurn on if moving makes you queasy.";
+		rm.words = { "reduced motion", "reduce motion", "reduced movement", "comfort mode", "ghost mode" };
+		rm.get = []() { return wordspace::Locomotion::reduced_motion; };
+		rm.set = [this](bool on) { set_reduced_motion(on); };
+		ls.settings.push_back(rm);
+	}
 	lobby.setup(ls);
 
 	wordspace::Tutorial::Setup ts;
@@ -552,6 +569,7 @@ void Wordspace::log_perf() {
 		d.update(sys_counters.sample());
 		d["xr"] = xr_active ? xr_state : "flat";
 		d["mode"] = lobby.active() ? "lobby" : behaviors.play_mode ? "play" : "edit";
+		d["flying"] = locomotion.flying();
 		d["objects"] = objects_root ? objects_root->get_child_count() : 0;
 		wordspace::devlog::event("perf", std::move(d));
 	}
@@ -1067,11 +1085,46 @@ void Wordspace::set_play_mode(bool p_play, const String &p_why) {
 	world_tools.log("mode", { { "mode", p_play ? "play" : "edit" }, { "why", wordspace::to_std(p_why) } });
 	String hold = xr_active ? "hold the menu button" : "hold Tab";
 	set_status(p_play ? "PLAY MODE\nThe world has every button. " + hold + " to edit."
-					  : "EDIT MODE\nTalk with B/Y, grab with grip, move with the sticks. " + hold + " to play.");
+					  : "EDIT MODE\nTalk with B/Y, grab with grip, move with the sticks" + String(xr_active ? ", click the left stick to fly" : "") + ". " + hold + " to play.");
+	if (p_play) {
+		set_fly(false, "play mode");
+	}
 	if (wrist_mode) {
 		wrist_mode->set_text(p_play ? "PLAY" : "EDIT");
 		wrist_mode->set_modulate(p_play ? Color(1.0, 0.7, 0.25) : Color(0.45, 0.85, 1.0));
 	}
+}
+
+void Wordspace::set_reduced_motion(bool p_on) {
+	wordspace::Locomotion::reduced_motion = p_on;
+	Ref<ConfigFile> cfg;
+	cfg.instantiate();
+	cfg->load("user://settings.cfg");
+	cfg->set_value("comfort", "reduced_motion", p_on);
+	cfg->save("user://settings.cfg");
+	UtilityFunctions::print("[comfort] reduced motion " + String(p_on ? "on" : "off"));
+	wordspace::devlog::event("reduced_motion", { { "on", p_on } });
+}
+
+void Wordspace::set_fly(bool p_on, const String &p_why) {
+	if (p_on && (behaviors.play_mode || lobby.active())) {
+		return; // flying is an edit-mode tool
+	}
+	if (locomotion.flying() == p_on) {
+		return;
+	}
+	locomotion.set_fly(p_on);
+	UtilityFunctions::print("[fly] " + String(p_on ? "on" : "off") + " (" + p_why + ")");
+	world_tools.log("fly", { { "on", p_on }, { "why", wordspace::to_std(p_why) } });
+	wordspace::devlog::event("fly", { { "on", p_on }, { "why", wordspace::to_std(p_why) } });
+	if (p_why != "play mode" && p_why != "lobby") {
+		set_status(p_on ? "FLYING (no clip)\nPush the left stick to fly where you look. Click it again to land."
+						: "Landed. Click the left stick to fly again.");
+	}
+	if (wrist_mode && !behaviors.play_mode) {
+		wrist_mode->set_text(p_on ? "EDIT · FLY" : "EDIT");
+	}
+	behaviors.rumble("left", 0.4, 0.08);
 }
 
 void Wordspace::update_modes(double p_delta) {
@@ -1092,9 +1145,14 @@ void Wordspace::update_modes(double p_delta) {
 			behaviors.rumble(h == 0 ? "left" : "right", 0.6, 0.12);
 		}
 	}
+	if (locomotion.flying() && lobby.active()) {
+		set_fly(false, "lobby");
+	}
 	// Edit mode moves the user with the sticks; play mode leaves them to the world (see the movement prefab).
 	if (xr_active && !behaviors.play_mode && !lobby.active()) {
 		locomotion.step(behaviors.input_stick("left"), behaviors.input_stick("right"), p_delta);
+	} else if (locomotion.ghosting() && (behaviors.play_mode || lobby.active())) {
+		locomotion.cancel_ghost();
 	}
 }
 
@@ -1110,6 +1168,10 @@ void Wordspace::on_controller_button(const String &p_name, const String &p_hand)
 		return; // play mode: the world owns every button
 	}
 	room.on_button(p_name, p_hand, true); // the ruler uses the trigger while it is on
+	// Click the left stick to start or stop flying (no clip).
+	if (p_name == "primary_click" && p_hand == "left_hand" && !lobby.active()) {
+		set_fly(!locomotion.flying(), "left stick click");
+	}
 	// Push to talk: hold B or Y on either controller.
 	if (p_name == "by_button") {
 		talk_begin();
@@ -1187,6 +1249,31 @@ void Wordspace::send_with_context(const String &p_text, const json &p_pointing, 
 		String t = p_text.to_lower();
 		if (t.contains("play mode") || t.contains("test mode")) {
 			set_play_mode(true, "asked by voice");
+			return;
+		}
+	}
+	// "reduced motion on/off" in a world (the lobby handles it itself, on its Settings page).
+	if (!lobby.active()) {
+		std::string t = " " + to_std(p_text.to_lower().replace(",", " ").replace(".", " ").replace("!", " ")) + " ";
+		for (const char *name : { "reduced motion", "reduce motion", "reduced movement", "comfort mode", "ghost mode" }) {
+			if (t.find(name) == std::string::npos || p_text.split(" ", false).size() > 7) {
+				continue;
+			}
+			auto has = [&](const char *x) { return t.find(std::string(" ") + x + " ") != std::string::npos; };
+			bool on = has("off") || has("disable") || has("stop") || has("no") ? false : has("on") || has("enable") || has("start") || has("use") ? true : !wordspace::Locomotion::reduced_motion;
+			set_reduced_motion(on);
+			String msg = on ? "Reduced motion is on: the stick moves a ghost of you, and you jump there when you let go." : "Reduced motion is off: the stick moves you smoothly.";
+			set_status(msg);
+			if (voice) {
+				voice->say(to_std(on ? String("Reduced motion is on.") : String("Reduced motion is off.")));
+			}
+			return;
+		}
+	}
+	// "no clip", "fly mode", "stop flying": handled here, not by Claude.
+	if (!lobby.active() && !behaviors.play_mode) {
+		if (int f = wordspace::Locomotion::parse_fly_speech(to_std(p_text)); f >= 0) {
+			set_fly(f == 2 ? !locomotion.flying() : f == 1, "asked by voice");
 			return;
 		}
 	}
@@ -1581,6 +1668,11 @@ json Wordspace::tool_definitions() const {
 									 "(trying the world: every controller button goes to behaviors; no talking until they hold the menu "
 									 "button for a second to come back). Switch to play when the user wants to try or play what you built." },
 					{ "inputSchema", { { "type", "object" }, { "properties", { { "mode", { { "type", "string" }, { "enum", json::array({ "edit", "play" }) } } } } }, { "required", json::array({ "mode" }) } } } },
+			{ { "name", "set_fly_mode" },
+					{ "description", "Turn no-clip flying on or off for the user (edit mode only). While flying, the left stick moves them "
+									 "where their head looks, up and down included, straight through anything. Turning it off lands them "
+									 "at the height they took off from. They can also click the left stick, or say \"no clip\" / \"stop flying\"." },
+					{ "inputSchema", { { "type", "object" }, { "properties", { { "on", { { "type", "boolean" } } } } }, { "required", json::array({ "on" }) } } } },
 			{ { "name", "go_to_lobby" },
 					{ "description", "Take the user back to the lobby (the start screen) once this turn ends. The world is saved first." },
 					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
@@ -1747,6 +1839,17 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 		set_play_mode(m == "play", "set_mode");
 		return { { { "mode", m }, { "note", m == "play" ? "The user can't talk to you until they hold the menu button to come back to edit mode." : "" } }, false };
 	}
+	if (p_name == "set_fly_mode") {
+		if (!p_args.contains("on") || !p_args["on"].is_boolean()) {
+			return { { { "error", "on is true or false" } }, true };
+		}
+		bool on = p_args["on"].get<bool>();
+		if (on && behaviors.play_mode) {
+			return { { { "error", "flying is for edit mode; switch to edit mode first" } }, true };
+		}
+		set_fly(on, "set_fly_mode");
+		return { { { "flying", locomotion.flying() } }, false };
+	}
 	if (p_name == "go_to_lobby") {
 		lobby_after_turn = true;
 		return { { { "ok", true }, { "note", "Leaving for the lobby when this turn ends; the world is saved." } }, false };
@@ -1836,6 +1939,50 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 		Vector3 target = v(p_args.value("target", json()), pos + Vector3(0, 0, -1));
 		camera->look_at_from_position(pos, target, Vector3(0, 1, 0));
 		return { { { "position", vec_json(camera->get_global_position()) }, { "forward", vec_json(-camera->get_global_basis().get_column(2)) } }, false };
+	}
+	if (test_tools && p_name == "test_fly") {
+		// Drives fly mode without a headset: optional "say" (a spoken command), "fly" (bool),
+		// then "move" [x, y] on the left stick for "seconds" (60 steps a second).
+		json out = json::object();
+		if (p_args.contains("say")) {
+			std::string said = p_args["say"].get<std::string>();
+			out["parsed"] = wordspace::Locomotion::parse_fly_speech(said);
+			send_with_context(String::utf8(said.c_str()), json::array());
+		}
+		if (p_args.contains("reduced")) {
+			set_reduced_motion(p_args["reduced"].get<bool>());
+		}
+		if (p_args.contains("fly")) {
+			set_fly(p_args["fly"].get<bool>(), "test_fly");
+		}
+		if (p_args.contains("arc_from")) {
+			// The teleport prefab's arc from a point and direction: where it lands.
+			auto v3 = [](const json &j) { return Vector3(j[0].get<double>(), j[1].get<double>(), j[2].get<double>()); };
+			std::vector<Vector3> pts;
+			Vector3 land;
+			bool ok = wordspace::Locomotion::teleport_arc(get_world_3d().ptr(), v3(p_args["arc_from"]), v3(p_args["arc_dir"]), pts, land);
+			out["arc_ok"] = ok;
+			out["arc_land"] = vec_json(land);
+			out["arc_points"] = (int)pts.size();
+		}
+		if (p_args.contains("move")) {
+			const json &m = p_args["move"];
+			Vector2 mv(m[0].get<double>(), m[1].get<double>());
+			int steps = (int)std::lround(p_args.value("seconds", 1.0) * 60.0);
+			for (int i = 0; i < steps; i++) {
+				locomotion.step(mv, Vector2(), 1.0 / 60.0);
+			}
+			out["ghosting"] = locomotion.ghosting();
+			out["ghost_offset"] = vec_json(locomotion.ghost_offset());
+			if (p_args.value("release", false)) {
+				locomotion.step(Vector2(), Vector2(), 1.0 / 60.0); // let go of the stick
+			}
+		}
+		out["reduced_motion"] = wordspace::Locomotion::reduced_motion;
+		out["flying"] = locomotion.flying();
+		out["origin"] = vec_json(origin->get_global_position());
+		out["head"] = vec_json(camera->get_global_position());
+		return { out, false };
 	}
 	return { "unknown tool: " + p_name, true };
 }

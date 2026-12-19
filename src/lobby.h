@@ -1,6 +1,7 @@
-// The lobby: the first thing you see when Wordspace starts. Five choices,
+// The lobby: the first thing you see when Wordspace starts. Six choices,
 // Continue (the world played last), Worlds (every saved world, to pick one),
-// New (an empty world in a new slot), Tutorial and Exit, as big
+// New (an empty world in a new slot), Tutorial, Settings (on/off comfort and
+// other options, e.g. reduced motion) and Exit, as big
 // cards you point at and click, with a real push button on a pedestal in
 // front of each one to poke in VR, and the same choices by voice ("continue",
 // "new world called castle", "open castle", "tutorial", "exit"). Saying "lobby" or "main
@@ -48,6 +49,17 @@ struct WorldEntry {
 	String slug; // its save slot
 	String name;
 	String detail; // e.g. "saved 2 h ago\n12 objects"
+};
+
+// One on/off option on the Settings page (e.g. reduced motion). get/set read and save it.
+struct LobbySetting {
+	String id; // e.g. "reduced_motion"
+	String title; // "Reduced motion"
+	String on_text; // what on means, shown on the card
+	String off_text;
+	std::vector<std::string> words; // spoken names, e.g. {"reduced motion", "comfort mode"}
+	std::function<bool()> get;
+	std::function<void(bool)> set;
 };
 
 // What the lobby needs from world save/load. Each hook may be left empty: the
@@ -113,6 +125,7 @@ enum class LobbyChoice {
 	Open, // one saved world, by name ("open castle")
 	Back, // from the Worlds page to the main cards
 	More, // next page of worlds
+	Settings, // the Settings page
 };
 
 struct LobbyCommand {
@@ -142,6 +155,7 @@ public:
 		std::function<void()> stop_tutorial;
 		std::function<void()> quit;
 		WorldSlots slots;
+		std::vector<LobbySetting> settings;
 	};
 
 	void setup(const Setup &p_setup);
@@ -166,6 +180,8 @@ private:
 	void build();
 	void build_menu_cards();
 	void build_worlds_cards();
+	void build_settings_cards();
+	bool toggle_setting(const String &p_id, int p_on); // p_on: 1 on, 0 off, -1 flip
 	void rebuild_cards(); // for the current page
 	bool activate(const String &p_card_id, std::string &r_error); // a card was clicked or poked
 	bool open_slot(const String &p_slug, const String &p_name, std::string &r_error);
@@ -185,6 +201,7 @@ private:
 	Node3D *cards_root = nullptr; // the cards of the current page, rebuilt when the page changes
 	MenuCards cards;
 	bool worlds_page = false; // showing the saved worlds instead of the main cards
+	bool settings_page = false; // showing the Settings page
 	int worlds_offset = 0; // first world shown
 	std::vector<WorldEntry> world_list; // as last listed
 	// The world's scenery (sky, sun, floor) is found afresh each time, because loading a
