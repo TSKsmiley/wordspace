@@ -1,5 +1,6 @@
 #include "behavior_host.h"
 
+#include "devlog.h"
 #include "behavior.h"
 #include "script_check.h"
 
@@ -392,7 +393,8 @@ void BehaviorHost::setup(const Links &p_links, const String &p_world_res) {
 
 	known_files = read_behavior_files();
 	// --test-tools adds begin_turn/end_turn tools so tests can act out user turns without Claude.
-	test_tools = OS::get_singleton()->get_cmdline_user_args().has("--test-tools");
+	// Dev mode turns them on too, for the dev bridge (tools/frame_mcp.sh); they are never listed to Claude.
+	test_tools = OS::get_singleton()->get_cmdline_user_args().has("--test-tools") || wordspace::devlog::dev();
 	ready = true;
 }
 

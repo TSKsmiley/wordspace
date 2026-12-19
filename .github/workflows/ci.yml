@@ -1,0 +1,93 @@
+# Builds Wordspace and runs the headless test suites on every push and pull request.
+# Threads merge their own work to master, so this is the check that master still builds and passes.
+#  - linux-x86_64: debug build + every suite in tools/run_tests.sh (flatscreen, xvfb + OpenGL on llvmpipe)
+#  - linux-arm64:  release build of the extension on an arm64 runner (the Steam Frame's architecture)
+# Both check that the extension does not export libstdc++ symbols (that crashed SteamVR once).
+name: CI
+
+on:
+  push:
+    branches: [master, "claude/**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  GODOT_VERSION: "4.8-stable"   # keep in step with the PC's Godot (tools/build_frame.sh uses godot on PATH)
+
+jobs:
+  linux-x86_64:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0   # the version number counts commits since VERSION changed
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q ccache xvfb jq libgl1-mesa-dri libglu1-mesa libxi6 libxrandr2 libxinerama1 libxcursor1 libasound2t64 libpulse0
+
+      - name: Godot ${{ env.GODOT_VERSION }}
+        id: godot
+        uses: actions/cache@v4
+        with:
+          path: ~/godot
+          key: godot-${{ env.GODOT_VERSION }}-linux-x86_64
+      - if: steps.godot.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/godot && cd ~/godot
+          curl -sL --fail -o g.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q g.zip && rm g.zip && mv Godot_v*_linux.x86_64 godot
+      - run: echo "$HOME/godot" >> "$GITHUB_PATH"
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-x86_64-${{ github.sha }}
+          restore-keys: ccache-x86_64-
+
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DWORDSPACE_TESTS=ON -DWORDSPACE_GPU_SPEECH=OFF
+          cmake --build build -j"$(nproc)"
+
+      - name: No exported libstdc++ symbols
+        run: tools/check_exports.sh game/bin/*.so
+
+      - name: Tests
+        run: tools/run_tests.sh godot
+
+      - name: Test logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs
+          path: /tmp/wordspace-tests
+          retention-days: 14
+
+  linux-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+          fetch-depth: 0
+      - run: sudo apt-get update -q && sudo apt-get install -y -q ccache
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-arm64-${{ github.sha }}
+          restore-keys: ccache-arm64-
+      - name: Build (release, like the Frame build)
+        run: |
+          cmake -S . -B build-arm64-release -DGODOTCPP_TARGET=template_release -DCMAKE_BUILD_TYPE=Release -DWORDSPACE_GPU_SPEECH=OFF
+          cmake --build build-arm64-release -j"$(nproc)"
+      - name: No exported libstdc++ symbols
+        run: tools/check_exports.sh game/bin/*.so

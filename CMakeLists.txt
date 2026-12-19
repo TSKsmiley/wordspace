@@ -79,6 +79,7 @@ add_library(wordspace SHARED
     src/tutorial.cpp
     src/perf_monitor.cpp
     src/devlog.cpp
+    src/device_info.cpp
     src/devlog_godot.cpp
     src/version.cpp)
 

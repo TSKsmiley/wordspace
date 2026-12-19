@@ -36,6 +36,8 @@
 #include <godot_cpp/classes/xr_interface.hpp>
 #include <godot_cpp/classes/xr_server.hpp>
 
+#include "device_info.h"
+#include "devlog.h"
 #include "json_util.h"
 #include "version.h"
 #include <godot_cpp/core/class_db.hpp>
@@ -345,7 +347,9 @@ void Wordspace::_ready() {
 }
 
 void Wordspace::setup_lobby(const PackedStringArray &p_args) {
-	test_tools = p_args.has("--test-tools");
+	// --test-tools (tests) or dev mode (the dev bridge, tools/frame_mcp.sh): test_* and dev_* tools answer over
+	// MCP. They are never listed in tools/list, so Claude in the app does not see them.
+	test_tools = p_args.has("--test-tools") || wordspace::devlog::dev();
 	wordspace::Lobby::Setup ls;
 	ls.root = this;
 	ls.objects = objects_root;
@@ -1620,7 +1624,22 @@ void Wordspace::update_tts() {
 	voice_playback->push_buffer(frames);
 }
 
+json Wordspace::device_report() {
+	wordspace::DeviceInfoInputs in;
+	in.xr_active = xr_active;
+	in.viewport = get_viewport();
+	in.controller_models = render_model_managers;
+	in.graphics = graphics.status();
+	return wordspace::device_info(in);
+}
+
 void Wordspace::update_controller_models() {
+	// Dev mode: once the runtime has had time to hand over controller models, log what the
+	// hardware is (tools/frame_logs.sh shows it), so threads don't have to guess part names.
+	if (!device_logged && uptime > 10.0 && wordspace::devlog::dev()) {
+		device_logged = true;
+		wordspace::devlog::event("device", device_report());
+	}
 	// Once the runtime hands us its real controller models (XR_EXT_render_model, the
 	// actual Steam Frame controllers), hide the stand-ins. Log what happened, once.
 	if (!xr_active) {
@@ -1759,6 +1778,9 @@ json Wordspace::describe_object(Node3D *p_obj) const {
 }
 
 ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args) {
+	if (test_tools && p_name == "dev_device_info") {
+		return { device_report(), false };
+	}
 	if (wordspace::RoomTools::handles(p_name)) {
 		return room.call(p_name, p_args);
 	}

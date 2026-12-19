@@ -82,6 +82,7 @@ private:
 	nlohmann::json list_voices() const;
 	void update_tts();
 	void update_controller_models();
+	nlohmann::json device_report();
 	void on_controller_button(const String &p_name, const String &p_hand);
 	void on_controller_button_released(const String &p_name, const String &p_hand);
 
@@ -184,6 +185,7 @@ private:
 	std::vector<Node3D *> fallback_controller_meshes; // hidden once the runtime gives real models
 	std::vector<Node3D *> render_model_managers;
 	bool render_model_logged = false;
+	bool device_logged = false;
 
 	// Turn progress, shown while Claude works so a long turn never looks frozen.
 	int turns_pending = 0; // requests sent minus results received

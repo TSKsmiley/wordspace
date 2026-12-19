@@ -228,6 +228,25 @@ tools/frame_logs.sh --local FILE.jsonl   # summarize a log that is already here
 
 The summary gives how the run ended, the problems, perf and Claude statistics, and a timeline of what was said and done. The raw lines have more.
 
+## Developer tools: the Frame dev bridge and CI
+
+Development tooling, not part of the app (scripts run on the PC; the app side is a few unlisted MCP tools that only answer in development mode).
+
+```bash
+tools/frame_mcp.sh --wait                    # open an ssh tunnel to the app's MCP server on the Frame, wait for it
+tools/frame_mcp.sh get_scene_tree '{"max_depth":2}'   # call any of the app's tools on the running headset app
+tools/frame_mcp.sh capture_view              # a picture from the user's eyes (saved, path printed)
+tools/frame_mcp.sh dev_device_info           # OpenXR runtime, refresh rates, foveation/eye tracking, controller
+                                             # profiles and model part names, GPU, machine (dev mode only)
+tools/frame_shot.sh [--video 5]              # what the compositor shows (gamescope's PipeWire node), as JPEG or MP4
+tools/frame_smoke.sh [--claude]              # after a deploy: start the app, check version, XR, errors, pictures; quit
+tools/run_tests.sh /path/to/godot [suite...] # every headless suite in a row, with a summary
+```
+
+In development mode (or with `--test-tools`) the `test_*` tools (`test_look`, `test_input`, `test_lobby`, `test_tutorial`, ...) and `dev_device_info` answer over MCP too; none of them is listed in `tools/list`, so Claude in the app never sees them. Development mode also writes the device report once to the session log (a `device` line, about 10 s after start). With nobody wearing the headset SteamVR keeps the app in standby (about 1 fps).
+
+CI (`.github/workflows/ci.yml`) builds every push and pull request: x86_64 debug with every suite from `tools/run_tests.sh` (flatscreen, xvfb with OpenGL on llvmpipe, Godot 4.8), and an arm64 release build of the extension. Both check that the extension exports no C++ standard library symbols (`tools/check_exports.sh`; that crashed SteamVR once). Test logs and screenshots are kept as the run's `test-logs` artifact.
+
 ## Layout
 
 | Path | What |
