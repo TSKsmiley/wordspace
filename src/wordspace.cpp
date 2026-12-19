@@ -427,6 +427,26 @@ void Wordspace::setup_lobby(const PackedStringArray &p_args) {
 			voice->say(to_std(t));
 		}
 	};
+	ts.speaking = [this]() { return voice_speaking; };
+	ts.hush = [this]() {
+		if (voice) {
+			voice->interrupt();
+		}
+	};
+	{
+		Ref<ConfigFile> cfg;
+		cfg.instantiate();
+		if (cfg->load("user://settings.cfg") == OK) {
+			ts.narrate = cfg->get_value("tutorial", "narrate", true);
+		}
+	}
+	ts.save_narrate = [](bool on) {
+		Ref<ConfigFile> cfg;
+		cfg.instantiate();
+		cfg->load("user://settings.cfg");
+		cfg->set_value("tutorial", "narrate", on);
+		cfg->save("user://settings.cfg");
+	};
 	ts.to_lobby = [this]() {
 		std::string err;
 		lobby.choose(wordspace::LobbyChoice::Lobby, "", err);
@@ -1293,6 +1313,7 @@ void Wordspace::setup_tts(const PackedStringArray &p_args) {
 		if (cfg->load("user://settings.cfg") == OK) {
 			good_name = cfg->get_value("voice", "good", good_name);
 			perf_name = cfg->get_value("voice", "performance", perf_name);
+			voice_pace = cfg->get_value("voice", "length_scale", voice_pace);
 		}
 	}
 	String quality;
@@ -1345,6 +1366,7 @@ bool Wordspace::set_voice_quality(bool p_good) {
 	std::string error;
 	for (const auto &t : tries) {
 		auto v = std::make_unique<wordspace::PiperVoice>();
+		v->length_scale = voice_pace;
 		if (v->start(to_std(piper_program), to_std(t.first), error)) {
 			return use_voice(std::move(v), t.second);
 		}
@@ -1399,6 +1421,7 @@ void Wordspace::preview_voice(const String &p_model) {
 	}
 	auto v = std::make_unique<wordspace::PiperVoice>();
 	std::string error;
+	v->length_scale = voice_pace;
 	if (!v->start(to_std(piper_program), to_std(p_model), error)) {
 		set_status("Can't play that voice: " + to_godot(error));
 		return;

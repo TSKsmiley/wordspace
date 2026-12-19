@@ -12,6 +12,7 @@
 
 #include "lobby.h"
 
+#include <deque>
 #include <functional>
 #include <set>
 #include <string>
@@ -36,6 +37,10 @@ public:
 		Node3D *reply_panel = nullptr; // left wrist / top of the view
 		bool xr = false;
 		std::function<void(const String &)> say;
+		std::function<bool()> speaking; // any voice audio playing right now (Claude's replies too)
+		std::function<void()> hush; // stop talking now
+		bool narrate = true; // read the steps aloud (the Voice button on the panel)
+		std::function<void(bool)> save_narrate;
 		std::function<void()> to_lobby;
 	};
 
@@ -77,6 +82,8 @@ public:
 	ToolResult test_tool(const nlohmann::json &p_args);
 
 	void skip(); // go to the next step without doing this one
+	void set_narrate(bool p_on);
+	bool narrating() const { return links.narrate; }
 
 private:
 	void build_panel();
@@ -84,6 +91,10 @@ private:
 	void complete();
 	void place_panel(bool p_snap);
 	bool check_turn() const;
+	void speak_step();
+	void update_speech();
+	bool voice_busy() const;
+	void update_voice_button();
 	String step_text(const Step &p_s) const;
 
 	Setup links;
@@ -97,7 +108,15 @@ private:
 	int step = 0;
 	bool done_flash = false; // step completed, moving on shortly
 	double next_at = -1.0;
+	double done_at = 0.0;
 	double t = 0.0;
+
+	// Narration, one sentence at a time with a pause between them, so a first-time
+	// user can follow. Nothing new is said while Claude (or the panel) is talking.
+	std::deque<String> speech;
+	bool awaiting_audio = false; // said something, piper hasn't started playing it yet
+	double said_at = -100.0;
+	double last_voice = -100.0;
 
 	// What happened in the current turn.
 	struct Turn {

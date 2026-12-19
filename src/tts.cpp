@@ -3,6 +3,8 @@
 #include <nlohmann/json.hpp>
 
 #include <cerrno>
+#include <cmath>
+#include <cstdio>
 #include <csignal>
 #include <cstring>
 #include <fcntl.h>
@@ -41,6 +43,12 @@ bool PiperVoice::spawn(std::string &error) {
 		return false;
 	}
 	std::vector<std::string> args = { piper_path, "-m", model_path, "--output-raw" };
+	if (length_scale > 0.0 && std::abs(length_scale - 1.0) > 0.01) {
+		char buf[32];
+		snprintf(buf, sizeof(buf), "%.2f", length_scale);
+		args.push_back("--length-scale");
+		args.push_back(buf);
+	}
 	std::vector<char *> argv;
 	for (std::string &a : args) {
 		argv.push_back(a.data());

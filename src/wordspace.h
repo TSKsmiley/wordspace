@@ -196,6 +196,8 @@ private:
 	Ref<AudioStreamGeneratorPlayback> voice_playback;
 	std::vector<float> voice_buf;
 	bool voice_speaking = false;
+	// Speaking pace (piper length scale; above 1 is slower). settings.cfg [voice] length_scale.
+	double voice_pace = 1.12;
 	double voice_last_audio = 0.0;
 	size_t voice_samples = 0;
 	Node3D *objects_root = nullptr;

@@ -40,6 +40,8 @@ public:
 	bool start(const std::string &piper, const std::string &model, std::string &error);
 	void stop() override;
 	bool is_running() const { return running.load(); }
+	// Speaking pace: piper's --length-scale (above 1 is slower). Set before start().
+	double length_scale = 1.0;
 	int sample_rate() const override { return rate; }
 	void say(const std::string &text) override;
 	// Also restarts piper, so a sentence it is still working on is dropped too.

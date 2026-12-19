@@ -36,6 +36,11 @@ bool is_read_only(const std::string &p_name) {
 }
 
 const Color AMBER(1.0, 0.7, 0.25);
+// Pacing for someone who has never seen the tutorial.
+const double SENTENCE_GAP = 0.5; // silence between two narrated sentences
+const double DONE_PAUSE = 2.5; // "Nice!" stays up at least this long
+const double QUIET_BEFORE_NEXT = 1.0; // the next step waits until the voice has been quiet this long
+const double MAX_WAIT = 25.0; // ... but never longer than this after a step is done
 const Color GREEN(0.3, 1.0, 0.6);
 
 } // namespace
@@ -109,6 +114,7 @@ void Tutorial::stop() {
 	panel->queue_free();
 	panel = nullptr;
 	counter = title = body = nullptr;
+	speech.clear();
 	satisfied = false;
 	done_flash = false;
 	next_at = -1.0;
@@ -195,11 +201,79 @@ void Tutorial::build_panel() {
 	}
 
 	buttons.glow = 0.6;
-	buttons.add(panel, "skip", "Skip", "", Color(0.6, 0.65, 0.8), Vector2(0.3, 0.1), Transform3D(Basis(), Vector3(-0.2, -h / 2 - 0.09, 0)));
-	buttons.add(panel, "lobby", "Lobby", "", Color(0.65, 0.4, 1.0), Vector2(0.3, 0.1), Transform3D(Basis(), Vector3(0.2, -h / 2 - 0.09, 0)));
+	buttons.add(panel, "voice", "Voice on", "", Color(0.35, 0.8, 0.75), Vector2(0.3, 0.1), Transform3D(Basis(), Vector3(-0.35, -h / 2 - 0.09, 0)));
+	buttons.add(panel, "skip", "Skip", "", Color(0.6, 0.65, 0.8), Vector2(0.3, 0.1), Transform3D(Basis(), Vector3(0, -h / 2 - 0.09, 0)));
+	buttons.add(panel, "lobby", "Lobby", "", Color(0.65, 0.4, 1.0), Vector2(0.3, 0.1), Transform3D(Basis(), Vector3(0.35, -h / 2 - 0.09, 0)));
 	for (auto &c : buttons.cards) {
 		c->title->set_position(Vector3(0, -0.012, 0.02)); // centred: no subtitle
 	}
+	update_voice_button();
+}
+
+void Tutorial::update_voice_button() {
+	if (MenuCard *b = buttons.find("voice")) {
+		b->title->set_text(links.narrate ? "Voice on" : "Voice off");
+	}
+}
+
+void Tutorial::set_narrate(bool p_on) {
+	if (links.narrate == p_on) {
+		return;
+	}
+	links.narrate = p_on;
+	if (links.save_narrate) {
+		links.save_narrate(p_on);
+	}
+	speech.clear();
+	if (!p_on) {
+		if (links.hush) {
+			links.hush();
+		}
+		awaiting_audio = false;
+	} else if (panel && !done_flash) {
+		speak_step(); // read out the step you're on
+	}
+	if (panel) {
+		update_voice_button();
+	}
+	UtilityFunctions::print(vformat("[tutorial] narration %s", p_on ? "on" : "off"));
+}
+
+void Tutorial::speak_step() {
+	speech.clear();
+	if (!links.narrate || !links.say) {
+		return;
+	}
+	const Step &s = steps()[step];
+	speech.push_back(String::utf8(s.title).replace("\"", "") + ".");
+	for (const String &part : step_text(s).replace("\"", "").split(". ", false)) {
+		String p = part.strip_edges();
+		if (!p.is_empty()) {
+			speech.push_back(p.ends_with(".") || p.ends_with("!") || p.ends_with("?") ? p : p + ".");
+		}
+	}
+}
+
+bool Tutorial::voice_busy() const {
+	return awaiting_audio || (links.speaking && links.speaking()) || t - last_voice < QUIET_BEFORE_NEXT;
+}
+
+void Tutorial::update_speech() {
+	bool playing = links.speaking && links.speaking();
+	if (playing) {
+		awaiting_audio = false;
+		last_voice = t;
+	} else if (awaiting_audio && t - said_at > 4.0) {
+		awaiting_audio = false; // no audio came (no voice installed, or piper is slow): don't hang
+	}
+	if (speech.empty() || playing || awaiting_audio || t - last_voice < SENTENCE_GAP) {
+		return;
+	}
+	String next = speech.front();
+	speech.pop_front();
+	links.say(next);
+	awaiting_audio = links.speaking != nullptr;
+	said_at = t;
 }
 
 void Tutorial::show_step(bool p_speak) {
@@ -226,8 +300,8 @@ void Tutorial::show_step(bool p_speak) {
 		b->title->set_text(s.check == Check::Finish ? "Done" : (manual ? "Next" : "Skip"));
 	}
 	UtilityFunctions::print(vformat("[tutorial] step %d: %s", step + 1, String::utf8(s.id)));
-	if (p_speak && links.say) {
-		links.say(String::utf8(s.title) + ". " + step_text(s).replace("\"", ""));
+	if (p_speak) {
+		speak_step();
 	}
 }
 
@@ -243,7 +317,9 @@ void Tutorial::complete() {
 		dots[step]->set_albedo(GREEN);
 		dots[step]->set_emission(GREEN);
 	}
-	next_at = t + 1.6;
+	next_at = t + DONE_PAUSE;
+	done_at = t;
+	speech.clear(); // don't keep reading out a step that's done
 	UtilityFunctions::print(vformat("[tutorial] step %d done", step + 1));
 }
 
@@ -256,6 +332,10 @@ void Tutorial::skip() {
 		return;
 	}
 	step++;
+	if (links.hush && links.narrate) {
+		links.hush(); // stop reading the old step
+	}
+	awaiting_audio = false;
 	show_step(true);
 }
 
@@ -314,7 +394,13 @@ void Tutorial::process(double p_delta) {
 		}
 	}
 
+	update_speech();
+
 	String chosen = buttons.process(p_delta);
+	if (chosen == "voice") {
+		set_narrate(!links.narrate);
+		return;
+	}
 	if (chosen == "skip") {
 		skip();
 		return;
@@ -326,7 +412,8 @@ void Tutorial::process(double p_delta) {
 		return;
 	}
 
-	if (done_flash && t >= next_at) {
+	// Move on once "Nice!" has shown for a while and Claude has finished talking.
+	if (done_flash && t >= next_at && (!voice_busy() || t - done_at > MAX_WAIT)) {
 		next_at = -1.0;
 		step = std::min(step + 1, (int)steps().size() - 1);
 		show_step(true);
@@ -476,7 +563,7 @@ json Tutorial::context() const {
 }
 
 json Tutorial::state() const {
-	json j = { { "active", panel != nullptr } };
+	json j = { { "active", panel != nullptr }, { "narrate", links.narrate } };
 	if (panel) {
 		j["step"] = steps()[step].id;
 		j["index"] = step;
@@ -484,6 +571,8 @@ json Tutorial::state() const {
 		j["completed"] = done_flash;
 		j["title"] = to_std(title->get_text());
 		j["skip_label"] = to_std(const_cast<MenuCards &>(buttons).find("skip")->title->get_text());
+		j["voice_label"] = to_std(const_cast<MenuCards &>(buttons).find("voice")->title->get_text());
+		j["queued_speech"] = (int)speech.size();
 		Vector3 p = panel->get_global_position();
 		j["panel_position"] = { p.x, p.y, p.z };
 	}
@@ -505,8 +594,21 @@ ToolResult Tutorial::test_tool(const json &p_args) {
 	} else if (action == "skip") {
 		skip();
 	} else if (action == "advance") {
-		// Skip the 1.6 s "Nice!" pause.
+		// Skip the "Nice!" pause and the wait for the voice.
 		next_at = t;
+		done_at = t - MAX_WAIT - 1.0;
+	} else if (action == "narrate") {
+		set_narrate(p_args.value("on", true));
+	} else if (action == "press") {
+		// Press a panel button as if clicked: "voice", "skip" or "lobby".
+		std::string id = p_args.value("button", std::string());
+		if (id == "voice") {
+			set_narrate(!links.narrate);
+		} else if (id == "skip") {
+			skip();
+		} else {
+			return { "unknown button", true };
+		}
 	} else if (action != "state") {
 		return { "unknown action", true };
 	}

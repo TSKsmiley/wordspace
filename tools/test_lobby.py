@@ -200,6 +200,12 @@ try:
     check(t["active"] and t["step"] == "talk", "tutorial starts at 'talk'", t)
     objs, _ = tool("list_objects")
     check(objs == [], "the tutorial starts in an empty world", objs)
+    # narration: a Voice button on the panel turns reading the steps aloud off and on
+    check(t["narrate"] and t["voice_label"] == "Voice on", "narration is on by default", t)
+    t = tut("press", button="voice")
+    check(not t["narrate"] and t["voice_label"] == "Voice off" and t["queued_speech"] == 0, "the Voice button turns narration off", t)
+    t = tut("press", button="voice")
+    check(t["narrate"] and t["voice_label"] == "Voice on", "the Voice button turns narration back on", t)
     time.sleep(0.5)
     screenshot("tutorial.jpg")
 
