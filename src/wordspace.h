@@ -8,9 +8,14 @@
 #include "claude_session.h"
 #include "lobby.h"
 #include "mcp_server.h"
+#include "devlog.h"
+#include "devlog_godot.h"
+#include "perf_monitor.h"
 #include "room_tools.h"
 #include "speech.h"
 #include "tts.h"
+#include "voice_menu.h"
+#include "locomotion.h"
 #include "graphics.h"
 #include "tutorial.h"
 #include "world_tools.h"
@@ -69,6 +74,9 @@ private:
 	void flush_queued_requests();
 	void setup_tts(const PackedStringArray &p_args);
 	bool set_voice_quality(bool p_good);
+	bool choose_voice(const String &p_model); // the user's chosen voice, for both qualities; saved
+	void preview_voice(const String &p_model);
+	void save_voice_settings();
 	String voice_path(const String &p_name) const;
 	bool use_voice(std::unique_ptr<wordspace::Voice> p_voice, bool p_good);
 	nlohmann::json list_voices() const;
@@ -171,6 +179,7 @@ private:
 	XRController3D *left_hand = nullptr;
 	XRController3D *right_hand = nullptr;
 	Label3D *status_label = nullptr; // right wrist in VR (camera HUD on flatscreen)
+	Label3D *wrist_mode = nullptr; // "EDIT" / "PLAY" under the status
 	Label3D *reply_label = nullptr; // left wrist in VR (camera HUD on flatscreen)
 	std::vector<Node3D *> fallback_controller_meshes; // hidden once the runtime gives real models
 	std::vector<Node3D *> render_model_managers;
@@ -192,13 +201,30 @@ private:
 	// Spoken replies (tts.h); --mute turns them off.
 	wordspace::Graphics graphics;
 	String graphics_arg; // --graphics=max|balanced|performance
+	String foveation_arg; // --foveation=eye|fixed|off
 	std::unique_ptr<wordspace::Voice> voice;
+	std::unique_ptr<wordspace::PiperVoice> preview; // voice menu samples
+	AudioStreamPlayer *preview_player = nullptr;
+	Ref<AudioStreamGeneratorPlayback> preview_playback;
+	wordspace::VoiceMenu voice_menu;
+	// Edit mode (building) vs play mode (the world owns every button); hold menu to switch.
+	wordspace::Locomotion locomotion;
+	double menu_hold[2] = { 0.0, 0.0 };
+	bool menu_fired[2] = { false, false };
+	bool lobby_after_turn = false; // go_to_lobby: leave once Claude's turn is over
+	void set_play_mode(bool p_play, const String &p_why);
+	void set_fly(bool p_on, const String &p_why); // no-clip flying, edit mode only
+	void set_reduced_motion(bool p_on); // comfort setting, saved in settings.cfg
+	void update_modes(double p_delta);
 	bool voice_is_good = false;
+	bool muted = false; // --mute
 	String piper_program, voice_dir, good_model, perf_model;
 	AudioStreamPlayer *voice_player = nullptr;
 	Ref<AudioStreamGeneratorPlayback> voice_playback;
 	std::vector<float> voice_buf;
 	bool voice_speaking = false;
+	// Speaking pace (piper length scale; above 1 is slower). settings.cfg [voice] length_scale.
+	double voice_pace = 1.12;
 	double voice_last_audio = 0.0;
 	size_t voice_samples = 0;
 	Node3D *objects_root = nullptr;
@@ -206,6 +232,18 @@ private:
 	BehaviorHost behaviors; // live behaviors, error feedback, watchdog, undo (behavior_host.h)
 	wordspace::McpServer mcp;
 	wordspace::WorldTools world_tools;
+	wordspace::PerfMonitor perf; // profile_performance (perf_monitor.h)
+	// Session log (devlog.h): engine errors always, everything else in development mode.
+	Ref<DevLogLogger> devlogger;
+	wordspace::devlog::SystemCounters sys_counters;
+	double next_perf_log = 5.0;
+	double last_hitch_log = -10.0;
+	bool hitch_pending = false; // a slow frame: logged with the next frame's sample, where its costs show
+	wordspace::PerfMonitor::Sample hitch_frame;
+	std::string xr_state = "none";
+	void on_xr_signal(const String &p_name);
+	void on_xr_refresh_rate(double p_rate);
+	void log_perf();
 	wordspace::RoomTools room; // passthrough, ruler, room modelling (room_tools.h)
 	wordspace::ClaudeSession claude;
 	wordspace::Lobby lobby; // start screen: continue, new, tutorial, exit (lobby.h)

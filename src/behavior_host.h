@@ -95,6 +95,15 @@ public:
 	// Turn boundaries: begin when a user request goes to Claude, end on its result.
 	void begin_turn(const String &p_label);
 	void end_turn();
+	bool turn_in_progress() const { return turn_open; }
+	// The open turn's number (to end only a turn you began), -1 when none is open.
+	int64_t open_turn() const { return turn_open ? (int64_t)turn_number : -1; }
+	// Something outside a tool call changed the world in this turn (e.g. the user moved an object), so undo keeps it.
+	void mark_turn_changed() {
+		if (turn_open) {
+			turn_dirty = true;
+		}
+	}
 	// Behavior events Claude hasn't seen (switched off, errors), for the next <context>.
 	nlohmann::json take_unseen_events();
 
@@ -120,6 +129,11 @@ public:
 	Transform3D hand_transform(const String &p_side) const;
 	void add_note(Behavior *p_b, const String &p_text);
 
+	// Edit mode (false): the builder owns B/Y (talk), grip (grab) and the sticks (moving around);
+	// behaviors read only trigger, A/X and menu. Play mode (true): behaviors get every button.
+	bool play_mode = false;
+	bool behavior_may_read(const String &p_button) const;
+
 	// Controller input for behaviors. hand: "left", "right" or "any".
 	// button: "trigger", "grip", "a"/"x", "b"/"y", "menu" or "stick" (click).
 	bool input_pressed(const String &p_button, const String &p_hand);
@@ -132,6 +146,20 @@ public:
 	String pointing_hand(Node3D *p_node, const String &p_hand);
 	void rumble(const String &p_hand, double p_strength, double p_seconds);
 	void log_event(const String &p_type, const Dictionary &p_data);
+
+	// A behavior is waiting for its background tasks to end (before it is freed).
+	void set_waiting_for(Behavior *p_b, bool p_on);
+	// Totals of background work for profile_performance: {ms_per_s, tasks_finished, running}.
+	nlohmann::json background_profile(double p_seconds) const;
+
+	// Profiling (perf_monitor.h). Time all behaviors' _tick() took in the last frame.
+	double last_frame_tick_usec = 0.0;
+	double now() const { return uptime; }
+	// Every attached behavior with its tick cost over the last p_seconds:
+	// [{behavior_id, object_id, script, enabled, avg_ms, max_ms, ticks, ms_per_s}], most expensive first.
+	nlohmann::json tick_profile(double p_seconds) const;
+	// Behaviors under p_node (for per-object costs): sum of their average tick ms over the window.
+	double tick_ms_under(Node *p_node, double p_seconds) const;
 
 	// Watchdog limits.
 	double budget_usec = 2000.0; // per behavior per frame
@@ -173,6 +201,7 @@ private:
 	void scan_files(bool p_force);
 	void hot_reload(const std::string &p_rel);
 	void collect_runtime_errors();
+	double finish_background_tasks(Behavior *p_b); // returns main-thread usec spent in done callbacks
 	void disable(Behavior *p_b, const std::string &p_reason);
 	void push_event(nlohmann::json p_event);
 	nlohmann::json describe(Behavior *p_b) const;
@@ -215,6 +244,7 @@ private:
 	nlohmann::json attach_script(Node3D *p_target, const std::string &p_rel, const Dictionary &p_params, bool &r_ok);
 	wordspace::ToolResult tool_attach(const nlohmann::json &p_args);
 	wordspace::ToolResult tool_detach(const nlohmann::json &p_args);
+	wordspace::ToolResult tool_set_enabled(const nlohmann::json &p_args);
 	wordspace::ToolResult tool_list(const nlohmann::json &p_args);
 	wordspace::ToolResult tool_check(const nlohmann::json &p_args);
 	wordspace::ToolResult tool_errors(const nlohmann::json &p_args);
@@ -271,6 +301,7 @@ private:
 	std::atomic<uint64_t> ticking_since_usec{ 0 };
 	std::mutex ticking_mutex;
 	std::string ticking_script;
+	std::vector<std::pair<std::string, uint64_t>> waiting_stack; // set_waiting_for
 };
 
 } // namespace godot

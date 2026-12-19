@@ -20,15 +20,18 @@ Target hardware is the Valve Steam Frame (standalone, SteamOS on arm64). During 
 
 ## Lobby and tutorial
 
-Wordspace opens in a **lobby**: a night-sky platform with four cards, **Continue** (the last autosaved world), **New world**, **Tutorial** and **Exit**. Point at a card and pull the trigger (click on flatscreen), poke the push button on the pedestal in front of it, or hold push to talk and say "continue", "new world" ("new world called castle" names it), "tutorial" or "exit". In a world, saying just "lobby", "main menu" or "go back to the lobby" saves and returns here; anything longer ("build a lobby with a desk") still goes to Claude. Autosave is off while the lobby shows, so it never overwrites your last world.
+Wordspace opens in a **lobby**: a night-sky platform with five cards, **Continue** (the world you played last), **Worlds** (all your saved worlds), **New world**, **Tutorial** and **Exit**. Point at a card and pull the trigger (click on flatscreen), poke the push button on the pedestal in front of it, or hold push to talk and say "continue", "worlds", "new world" ("new world called castle" names it), "open castle", "tutorial" or "exit".
 
-The **tutorial** builds a living room with you, one skill per step, from a panel that floats beside you and reads each step aloud: push to talk (a rug), "there" (a sofa), "move this ... there", sizes with your hands (a coffee table), the wrist panels, a floor lamp with a switch that really lights it, flipping it, a TV with a power button, turning it on, "save that as my TV", and undo. Steps tick off by themselves from what you said, where you pointed, which tools Claude used and whether a switch, button, TV or light changed; Skip and Lobby buttons are on the panel. The tutorial room is never autosaved, so Continue still brings back your own world.
+**Several worlds:** every world has its own save slot (`user://saves/<name>/`) and saves itself every 30 s, when you go back to the lobby and on quit, so starting a new world never replaces another one. A new world without a name is called "World 1", "World 2" and so on; a name that is taken gets a number ("castle 2"). The Worlds page shows six worlds at a time (name, when it was saved, how many objects), the one played last first; point at one and pull the trigger, or just say its name, "more" or "back". Saves from before 0.2.0 (one `_autosave`) are moved into their world's slot on the first launch; whatever that replaces is kept in `saves/_backup/`. In a world, saying just "lobby", "main menu" or "go back to the lobby" saves and returns here; anything longer ("build a lobby with a desk") still goes to Claude. Autosave is off while the lobby shows, so it never overwrites your last world. If `ANTHROPIC_API_KEY` is set, the lobby shows a warning under the title: Claude Code then bills that API key instead of your Claude subscription.
 
-Flags: `--no-lobby` starts straight in the last world (the old behaviour; the test flags `--say=`, `--hear=` and `--seed-cube=` do too), `--tutorial` starts the tutorial directly. Code: `src/lobby.*`, `src/tutorial.*`. Tests: `tools/test_lobby.py --godot /path/to/godot` (66 checks, with screenshots under /tmp/wordspace-lobby when xvfb-run is there).
+The **tutorial** builds a living room with you, one skill per step, from a panel that floats beside you and reads each step aloud: say hello (for the first two steps the B/Y push-to-talk button glows blue on each controller (the controller model's own button part, found by name; a glowing dot where it should be if the model has none), with a "Hold B/Y to talk" label floating beside it on a springy line), push to talk again (a rug), "there" (a sofa), "move this ... there", sizes with your hands (a coffee table), the wrist panels, a floor lamp with a switch that really lights it, flipping it, a TV with a power button, turning it on, "save that as my TV", and undo. Steps tick off by themselves from what you said, where you pointed, which tools Claude used and whether a switch, button, TV or light changed; Voice, Skip and Lobby buttons are on the panel. Steps are read one sentence at a time with a short pause between sentences, and the next step waits until Claude has finished talking; the Voice button turns the reading off (remembered in `settings.cfg` `[tutorial] narrate`). All spoken replies use a slightly slower pace than piper's default (`[voice] length_scale`, default 1.12; higher is slower). The tutorial room is never autosaved, so Continue still brings back your own world.
+
+Flags: `--no-lobby` starts straight in the last world (the old behaviour; the test flags `--say=`, `--hear=` and `--seed-cube=` do too), `--tutorial` starts the tutorial directly. Code: `src/lobby.*`, `src/tutorial.*`. Tests: `tools/test_lobby.py --godot /path/to/godot` (100 checks, including several worlds and the old-autosave migration, with screenshots under /tmp/wordspace-lobby when xvfb-run is there).
 
 ## MVP: point and say "there" (current)
 
 - **Push to talk:** hold B or Y on either controller, or hold Space in flatscreen. Speech is transcribed on the device with [whisper.cpp](https://github.com/ggml-org/whisper.cpp).
+- **Grab and move things:** grabbing is a per-object choice, off by default so what you build stays put. Ask Claude to "make this grabbable" (it sets `metadata/grabbable` to true) and then hold grip with your hand touching it, or while pointing at it, and it follows your hand until you let go (thrown if it has physics), in edit and play mode. Each move is one undo step, and the setting is kept when the world is saved. In flatscreen, hold F while aiming the crosshair.
 - **Pointing words** (this, that, there, here, these, those) are matched to where you pointed when you said them: poses of both hands are kept for 15 s and looked up by each word's timestamp, minus 150 ms for reaction time. In VR the pointing hand is the one held further out and steadiest; in flatscreen the crosshair is the pointer.
 - **Ghosts:** each pointing word leaves a ghost controller and ray, live while you talk, so you can see what Claude will get. They fade after Claude acts.
 - Claude gets the transcript plus a `<context>` block with each pointing word's ray and hit.
@@ -67,9 +70,10 @@ tools/edit_demo.py demo/showcase.txt /tmp/take           # showcase.mp4 + showca
   ```sh
   python -m venv ~/.local/share/wordspace-piper/venv
   ~/.local/share/wordspace-piper/venv/bin/pip install piper-tts
-  cd ~/.local/share/wordspace-piper && venv/bin/python -m piper_tts.download_voices en_US-ryan-high en_US-libritts_r-medium
+  tools/download_voices.sh   # the curated voice set (or name voices: tools/download_voices.sh en_US-ryan-high)
   ```
-- Two voices, both piper so they also run on the Frame: the **good voice** (a high-quality model, default `en_US-ryan-high`) on a PC and the **performance voice** (default `en_US-libritts_r-medium`) on the Frame. Say "good voice" / "performance voice", or "change your voice"; "performance mode" also switches to the performance voice.
+- **Pick Claude's voice:** some voices annoy some people, so you can change it. Open the voice menu from the lobby's **Settings > Voice** card, or say "voice menu", "change your voice" or "I don't like your voice" anywhere (Claude can also open it with `open_voice_menu`, or switch directly with `set_voice`, e.g. "use a British woman's voice"). Point and pull the trigger on a voice to hear a sample, then press **Use this voice**. The choice is saved in `user://settings.cfg` (`[voice] good` and `performance`, both set to it, so switching graphics quality never brings back a voice you disliked) and beats the flags. `tools/download_voices.sh` installs a curated set of 13 voices (men and women; American, British, Scottish, Northern English), all light enough for the Frame; `tools/deploy_frame.sh` copies every installed voice to the headset.
+- Under the hood there are two voice roles: the **good voice** (default `en_US-ryan-high`) used with Forward+ graphics on a PC and the **performance voice** (default `en_US-libritts_r-medium`) on the Frame. Saying "good voice" / "performance voice" switches between them.
 - Flags: `--mute` (no voice), `--piper=PATH`, `--good-voice=NAME`, `--voice=NAME` (performance), `--voice-quality=good|performance`. Without piper the app still runs, just silently.
 
 ## Milestone 2: live behaviors
@@ -91,6 +95,8 @@ Claude can give objects behaviour by writing GDScript while you watch: "make tha
 
 Ready-made interactive pieces in C++ (`src/prefabs.cpp`) that Claude drops in with `insert_prefab` when the user doesn't ask for anything specific: `push_button` (`pressed`, `released`), `toggle_switch` (`toggled(on)`), `slider` and `lever` (`value_changed(value)`), `tv` (the retro sunset screen Claude made in the first VR session, `game/assets/shaders/tv_screen.gdshader`, with a CRT or smart-TV power animation) and `power_button` (toggles a target, glows green/red). Click them with the trigger while pointing, or poke them in VR; behaviors connect to their signals. `save_prefab` stores any object, with its behaviors' source, in `user://library/`, shared by all worlds; `list_prefabs` and `insert_prefab` cover both.
 
+Moving around: `tools/test_locomotion.py --godot /path/to/godot` (flying, voice commands, reduced motion, the Settings page, the teleport arc).
+
 Tests: `tools/test_behaviors.py --godot /path/to/godot` runs the app headless with a dummy Claude and drives the MCP tools (45 checks: attach, hot reload, compile and runtime errors, watchdog, undo, git). The checker has unit tests: `cmake -B build -DWORDSPACE_TESTS=ON && cmake --build build --target script_check_test && build/script_check_test`.
 
 ## Claude sees and builds the whole world (in progress)
@@ -104,12 +110,18 @@ The world is not made of blocks: Claude can build with any Godot node and bring 
 | `query_region` | What is inside a sphere or box, nearest first. |
 | `get_class_info` | What any Godot class offers: properties, types, enums, subclasses. |
 | `create_node` | Create any node class with nested children and resources: meshes, materials, shaders, shapes, lights, particles, custom `ArrayMesh` geometry. |
+| `add_physics` | Make an object a static, rigid or kinematic body with colliders fitted to its meshes (box, sphere, capsule, cylinder, one convex hull, a hull per part, or exact triangles for static scenery). Fitting runs on a worker thread and hulls are cut to a few dozen points, so detailed objects don't stutter the headset. |
 | `set_properties` | Change any property of any node, including sub-resources (`"material_override:albedo_color"`). |
 | `delete_node`, `reparent_node` | Remove or regroup nodes. The user's rig can't be deleted. |
 | `import_model` | Load glTF/GLB (with textures and animations) or OBJ (with MTL) from a URL, a file, or text Claude writes. Scaled, placed on the surface and given colliders. Downloads are kept in the world folder's `models/`. |
 | `search_models` | Search a library of ready-made, textured, real-size models of real things (Poly Haven, CC0). `import_model` with `library_id` downloads one with its textures into the world folder's `models/library/` and places it. Powered by [Poly Haven](https://polyhaven.com). |
+| `set_environment` | Ground and lighting in one call: time of day, sun angle/colour/strength, gradient or photographic skies (`search_models` kind `sky`), fog, ambient light, floor colour, size and ground textures (kind `ground`). |
+| `save_world`, `load_world`, `new_world`, `list_worlds` | World saves (objects, models, sky/sun/floor, behaviors). Every world has its own slot and autosaves into it every 30 s and on quit; `save_world` with a new name renames the world. `--no-lobby` restores the world played last on launch (`-- --fresh` starts empty). Saves live in `user://saves/`. |
 | `capture_view` | A screenshot from the user's eyes, a hand, or any camera position, returned to Claude as an image. |
 | `get_events` | Log of what the user said, looked at, pointed at (after a short dwell), pressed and grabbed, plus events behaviors log with `log_event(type, data)`. |
+| `profile_performance` | For "I'm lagging, fix it": the last 1-30 s of frames (fps against the headset's refresh rate, p95/max frame time, hitches and what came with them: shader compiles, slow behaviors, physics, GPU), whether the CPU or GPU is the bottleneck and where CPU time goes (behaviors' `_tick`, other scripts/signals/timers, physics, drawing, the app), draw calls, triangles, node growth, memory; each behavior's average and worst tick; the objects ranked by what makes them heavy (triangles, shadow-casting lights, particles, awake bodies, trimesh colliders on moving bodies, transparency, behavior time); and hints. `fresh: true` measures a new window, so Claude can pause or hide a suspect and compare. |
+| `run_in_background` (behavior API) | Behaviors can run heavy work (meshes, terrain, pathfinding, big simulations) on a worker thread: `run_in_background(work, done)` calls `work()` off the main thread and hands its result to `done(result)` on the main thread. Touching the world from `work` is reported as an error in that script; removal and hot reload wait for the work (long loops check `background_cancelled()`). `profile_performance` shows background time apart from main-thread time. |
+| `set_behavior_enabled` | Pause or resume a behavior (and everything under it) without removing it; also brings back one the watchdog switched off. |
 
 Claude can't set the `script` property through these tools; scripts only go through the behavior tools and their checks. Network and window nodes can't be created.
 
@@ -117,6 +129,8 @@ Test them without a headset or Claude (needs `curl`, `jq`, and a display or `xvf
 
 ```bash
 tools/test_world_tools.sh /path/to/godot   # SKIP_NET=1 skips the model download
+tools/test_physics.sh /path/to/godot       # add_physics: bodies, shapes, falling
+tools/test_performance.sh /path/to/godot   # profile_performance on a deliberately laggy world
 ```
 
 ## Mixed reality: passthrough and a ruler for your real room
@@ -162,20 +176,64 @@ Options after `--`: `--flat` forces flatscreen, `--port=7878` sets the MCP port,
 
 ## Build for the Steam Frame (arm64)
 
-Cross-compile from an x86_64 Linux PC (Arch: `sudo pacman -S aarch64-linux-gnu-gcc`):
+Everything runs on the headset: Godot (Mobile renderer), whisper `base.en` on the CPU, piper voices and Claude Code itself (native arm64). From the x86_64 Linux PC (Arch: `sudo pacman -S aarch64-linux-gnu-gcc`):
 
 ```bash
-cmake -S . -B build-arm64 -DCMAKE_TOOLCHAIN_FILE=cmake/aarch64-linux-gnu.cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build build-arm64 -j4
+tools/build_frame.sh                         # cross-compiles the extension (release) and exports build-frame/
+ssh frame 'bash -s' < tools/frame_setup.sh   # once per headset: Claude Code + piper, checks the login token
+tools/deploy_frame.sh                        # copies the game, base.en and the piper voices over ssh
+ssh frame '~/wordspace/wordspace.arm64'      # or add ~/wordspace/wordspace.arm64 to Steam as a non-Steam game
 ```
 
-This gives `game/bin/libwordspace.linux.template_debug.arm64.so` with speech on the CPU (add `-DGODOTCPP_TARGET=template_release` for the release library). Running it on the headset is not tested yet.
+Claude logs in with your subscription through `~/.config/wordspace/claude.env` on the headset (`CLAUDE_CODE_OAUTH_TOKEN=<token>`, mode 600), which the app loads into Claude Code's environment. `frame_setup.sh` reuses an existing Claude Code install and token file; only if there is none, run `claude setup-token` on the PC and save the token there. `build_frame.sh` downloads the export templates that match your Godot version once. Not run on the headset yet.
+
+## Versions
+
+Every build knows its version. `VERSION` holds the release number ([semver](https://semver.org)); the release is the commit that last changed `VERSION`. Builds add how far past it they are and the commit they came from:
+
+| Build from | Version |
+| --- | --- |
+| the commit that set `VERSION` | `0.1.0` |
+| 5 commits after it | `0.1.0+5.gabc1234` |
+| a tree with uncommitted changes | `...dirty` at the end |
+
+The version is shown under the title in the lobby, printed at startup (`[wordspace] Wordspace v...` in `~/wordspace/logs/` on the Frame), reported as the MCP server's version, and written to `~/wordspace/VERSION` on the headset by the build and deploy scripts (`version=`, `commit=`, `built=`). To check whether the Frame runs the latest master:
+
+```bash
+tools/frame_version.sh        # "Up to date." or "Behind master by N commit(s)."
+```
+
+To release: bump `VERSION` in its own commit on master (optionally tag it `v<VERSION>`).
+
+## Logs
+
+Every run writes a session log, one JSON object per line, to `~/.local/share/wordspace/logs/<date>-<time>.jsonl` (the newest 30 runs are kept; `$XDG_DATA_HOME` moves it). By default it holds only what it takes to resolve an issue: the version, device and arguments, engine errors and warnings (a repeating error is counted, not written again), Claude Code's startup and failed turns, a crash's backtrace, and a note when the previous run did not end cleanly.
+
+**Development mode** logs everything needed to keep developing from a play session, in order: every transcript of what you said (and what you pointed at), push-to-talk, the requests sent to Claude with their context, Claude's tool calls and replies, how long each turn and each tool took, world events (grabs, saves, loads, mode changes), XR session changes, the console output, and a perf sample every 5 s (fps, frame-time percentiles, CPU time per phase, GPU busy and clock from the kernel, temperatures, memory, triangles and draw calls, foveation and quality, the costliest behaviors) plus every big hitch with its likely cause. It is off by default. Turn it on in `~/.config/wordspace/settings.cfg`:
+
+```
+dev_mode = true
+```
+
+or for one run with `-- --dev-mode` (`--no-dev-mode` turns it off, `--log-dir=PATH` moves the logs). Without development mode the console doesn't show transcripts or requests either.
+
+From the PC:
+
+```bash
+tools/frame_logs.sh              # fetch the Frame's logs into logs-frame/ and summarize the newest run
+tools/frame_logs.sh -n 3         # the newest 3 runs
+tools/frame_logs.sh --dev-mode on   # turn development mode on (or off) on the headset
+tools/frame_logs.sh --local FILE.jsonl   # summarize a log that is already here
+```
+
+The summary gives how the run ended, the problems, perf and Claude statistics, and a timeline of what was said and done. The raw lines have more.
 
 ## Layout
 
 | Path | What |
 | --- | --- |
 | `src/wordspace.cpp` | Root node: XR rig, world, tools, pointing |
+| `src/devlog.*`, `src/devlog_godot.*` | Session log, development mode, kernel GPU/CPU/temperature counters |
 | `src/mcp_server.cpp` | MCP server (Streamable HTTP, JSON responses) |
 | `src/claude_session.cpp` | Runs Claude Code and talks stream-json over pipes |
 | `src/voice.cpp` | Push to talk, pose history, pointing words, ghosts |

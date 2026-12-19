@@ -1,5 +1,7 @@
 #include "world_tools.h"
 
+#include "devlog.h"
+
 #include "json_util.h"
 
 #include <godot_cpp/classes/animation_player.hpp>
@@ -94,7 +96,7 @@ json WorldTools::definitions() {
 						{ "rotation_degrees", vec_prop("Euler angles in degrees.") },
 						{ "scale", vec_prop("Scale.") },
 						{ "properties", { { "type", "object" }, { "description", "Any other properties: {name: value}. Vectors are [x,y,z], colours \"#rrggbb\" or names, resources {\"type\": \"BoxMesh\", \"size\": [1,1,1]}, e.g. mesh, material_override {\"type\": \"StandardMaterial3D\", \"albedo_color\": \"#ff8800\"}, shape {\"type\": \"SphereShape3D\", \"radius\": 0.5}, a ShaderMaterial {\"type\": \"ShaderMaterial\", \"shader\": {\"type\": \"Shader\", \"code\": \"shader_type spatial; ...\"}}, or custom geometry {\"type\": \"ArrayMesh\", \"surfaces\": [{\"vertices\": [[x,y,z],...], \"indices\": [...], \"normals\"?, \"uvs\"?, \"colors\"?, \"primitive\"?: \"triangles\", \"material\"?: {...}}]} with counter-clockwise front faces as in glTF." } } },
-						{ "collision", { { "type", "string" }, { "enum", json::array({ "convex", "trimesh" }) }, { "description", "MeshInstance3D only: add a static collider from the mesh so the user can point at it. trimesh is exact but static-only." } } },
+						{ "collision", { { "type", "string" }, { "enum", json::array({ "convex", "trimesh" }) }, { "description", "MeshInstance3D only: a static collider from the mesh so the user can point at it. For physics (things that collide, fall, can be pushed or thrown) use add_physics instead." } } },
 						{ "children", { { "type", "array" }, { "items", { { "type", "object" } } }, { "description", "Child node specs, same shape as this one." } } } } },
 		{ "required", json::array({ "type" }) },
 	};
@@ -165,22 +167,46 @@ json WorldTools::definitions() {
 														{ "align", { { "type", "string" }, { "enum", json::array({ "bottom", "center", "origin" }) }, { "description", "Which point of the model sits at position: bottom centre (default, rests on a surface), centre, or the file's own origin." } } },
 														{ "collision", { { "type", "string" }, { "enum", json::array({ "convex", "trimesh", "none" }) }, { "description", "Colliders per mesh. Default convex." } } } }) } },
 			{ { "name", "search_models" },
-					{ "description", "Search a library of ready-made, textured 3D models of real things (furniture, plants, rocks, props, food, tools, decor; Poly Haven, CC0, real-world scale). Returns ids for import_model's library_id." },
-					{ "inputSchema", obj_schema({ { "query", str_prop("What you want, e.g. \"armchair\", \"potted plant\", \"wooden table\".") },
+					{ "description", "Search Poly Haven's CC0 library: kind \"model\" (default) for ready-made, textured, real-size 3D models of real things (furniture, plants, rocks, props, food, tools, decor) for import_model; \"sky\" for photographic 360° skies (HDRIs: sunset, forest, studio, night city...) for set_environment sky.library_id; \"ground\" for ground and floor textures (grass, sand, wood floor, tiles, rock...) for set_environment floor.library_id." },
+					{ "inputSchema", obj_schema({ { "query", str_prop("What you want, e.g. \"armchair\", \"sunset beach\", \"grass\".") },
+														{ "kind", { { "type", "string" }, { "enum", json::array({ "model", "sky", "ground" }) }, { "description", "Default model." } } },
 														{ "limit", num_prop("Most results. Default 10.") } },
 										  json::array({ "query" })) } },
+			{ { "name", "set_environment" },
+					{ "description", "Change the ground and lighting in one call; every part is optional and the rest stays. time_of_day sets the sun angle and colour, sky colours and ambient light together (6 sunrise, 12 noon, 18 sunset, 22 night). Returns the resulting sky, sun, fog and floor. For anything not covered here, set_properties works on WorldEnvironment (its environment), Sun and floor directly. Saved with the world." },
+					{ "inputSchema", obj_schema({
+											 { "time_of_day", num_prop("Hours, 0-24.") },
+											 { "sun", { { "type", "object" }, { "description", "elevation (degrees above the horizon), azimuth (compass degrees the light comes from: 0 = ahead of the user at start (-Z), 90 = their right (+X)), color, energy (1 = bright day), shadows (bool), enabled (bool)." } } },
+											 { "sky", { { "type", "object" }, { "description", "top_color, horizon_color, ground_color (gradient sky); or color (plain background); or library_id (a photographic sky from search_models kind sky, optional resolution \"2k\"/\"4k\"); rotation_degrees turns it; energy brightens it." } } },
+											 { "ambient", { { "type", "object" }, { "description", "color, energy: fill light in the shadows; ground_fill (bool, default true) keeps the ground lit when the sun is low, false for a truly dark scene." } } },
+											 { "fog", { { "type", "object" }, { "description", "enabled, density (0.001 light haze .. 0.1 thick), color. Without it, distant ground still fades into the sky at the horizon." } } },
+											 { "floor", { { "type", "object" }, { "description", "color, roughness, size (metres, square), visible (bool), edge_fade (bool, default true: the floor fades into the sky at its edge), tile_metres (texture repeat, default 2), library_id (a ground texture from search_models kind ground), or material (a resource spec like create_node's)." } } } }) } },
 			{ { "name", "save_world" },
-					{ "description", "Save the whole world (objects, models, materials, sky/sun/floor, behaviors with their scripts and params) under a name, e.g. when the user says \"save this as living room\". Without a name it saves over the current world's name. The world is also saved automatically on exit and restored on the next launch." },
+					{ "description", "Save the whole world (objects, models, materials, sky/sun/floor, behaviors with their scripts and params) under a name, e.g. when the user says \"save this as living room\". Without a name it saves over the current world's name. With a new name the world is renamed: it autosaves under that name from then on (the old name keeps its last save). Every world already saves itself into its own slot every 30 s and on exit, so only call this when the user names or renames the world." },
 					{ "inputSchema", obj_schema({ { "name", str_prop("e.g. \"living room\".") } }) } },
 			{ { "name", "load_world" },
-					{ "description", "Replace the current world with a saved one (\"load living room\"). The current world is kept as \"before load\" first, so nothing is lost." },
+					{ "description", "Replace the current world with a saved one (\"load living room\"). The current world is saved into its own slot first, so nothing is lost." },
 					{ "inputSchema", obj_schema({ { "name", str_prop("Saved world name; close spellings match.") } }, json::array({ "name" })) } },
 			{ { "name", "new_world" },
-					{ "description", "Start an empty world (default sky, sun and floor). The current world is kept as \"before new\" first." },
+					{ "description", "Start an empty world (default sky, sun and floor) in a new slot. The current world is saved into its own slot first. Without a name it is called \"World 2\" and so on; a taken name gets a number." },
 					{ "inputSchema", obj_schema({ { "name", str_prop("Optional name for the new world.") } }) } },
 			{ { "name", "list_worlds" },
 					{ "description", "Saved worlds with when they were saved and how many objects they hold, and the current world's name." },
 					{ "inputSchema", obj_schema(json::object()) } },
+			{ { "name", "world_notes" },
+					{ "description", "Your memory of this world, saved with it as CLAUDE.md and shown to you after it is loaded. Keep it short and current: what you built and the ids, what the behaviors do, the user's wishes and names for things, rules of the world, unfinished plans. No arguments reads the notes; text with mode \"append\" (default) adds a line, \"replace\" rewrites them." },
+					{ "inputSchema", obj_schema({ { "text", str_prop("Markdown to add, or the whole new notes for replace.") },
+														{ "mode", { { "type", "string" }, { "enum", json::array({ "append", "replace" }) } } } }) } },
+			{ { "name", "add_physics" },
+					{ "description", "Give an object physics the approved way: it becomes a body (static, rigid or kinematic) with colliders fitted to its meshes. Fitting runs off the main thread, so the headset doesn't stutter; prefer this to building CollisionShape3D or RigidBody3D nodes yourself. Use the simplest shape that works: box for most things, sphere or capsule for round things, convex for odd shapes, parts for shapes with holes or arms (chairs, tables, L shapes), exact only for big static scenery the user walks on or around. Run it again to change the body or shape." },
+					{ "inputSchema", obj_schema({ { "path", str_prop("Object id or path (the whole top-level object gets the physics).") },
+														{ "body", { { "type", "string" }, { "enum", json::array({ "static", "rigid", "kinematic", "none" }) }, { "description", "static (default): doesn't move, things hit it. rigid: falls, can be pushed and thrown. kinematic: moved by behaviors and pushes rigid things. none: remove physics." } } },
+														{ "shape", { { "type", "string" }, { "enum", json::array({ "box", "sphere", "capsule", "cylinder", "convex", "parts", "exact" }) }, { "description", "Default box. box/sphere/capsule/cylinder are fitted to the bounds (capsule and cylinder stand upright), convex is one hull around everything, parts one hull per mesh part, exact the real triangles (static only, slowest)." } } },
+														{ "mass", num_prop("Kilograms, rigid only. Default 1.") },
+														{ "friction", num_prop("0 (ice) to 1 (default).") },
+														{ "bounce", num_prop("0 (default) to 1 (super ball).") },
+														{ "detail", num_prop("Most points per hull for convex and parts, 8-200. Default 48.") } },
+										  json::array({ "path" })) } },
 			{ { "name", "get_events" },
 					{ "description", "What the user did recently: speech, what they looked at and pointed at (after a short dwell), button presses, grabs, and events that behaviors logged. Newest last." },
 					{ "inputSchema", obj_schema({ { "since_id", num_prop("Only events after this id (from an earlier call's last_id).") },
@@ -197,22 +223,34 @@ std::string WorldTools::instructions() {
 		   "the user said, looked at, pointed at and grabbed. You can build anything with create_node (any Godot node class, "
 		   "with meshes, materials, shaders, colliders, lights, particles and nested children), bring in any 3D model "
 		   "(glTF/GLB/OBJ from a URL, a file, or OBJ you write yourself) with import_model, and change anything with "
-		   "set_properties; get_class_info tells you what a class offers. The world is not made of blocks. For a real-world "
+		   "set_properties; get_class_info tells you what a class offers. For physics (colliding, falling, throwing) use add_physics "
+		   "rather than building bodies and collision shapes yourself. The world is not made of blocks. For a real-world "
 		   "thing (furniture, plants, rocks, vehicles, food, tools, props) first search_models and import_model the best match: "
 		   "it looks far better than anything built from primitives, and library models are already real size, so leave out "
 		   "fit_size unless the user asks for a size. Build with create_node for abstract or simple shapes, for things no model "
 		   "fits, and for parts you will animate. Create things under Objects so undo covers them. "
+		   "Ground and lighting are yours too: set_environment changes sky (colours or a photographic sky), sun, time of day, "
+		   "fog and the floor (colour or a ground texture like grass); search_models kind sky/ground finds them. "
 		   "Saving: \"save this/the world as X\" means save_world; \"load X\" load_world; \"new world\" new_world. "
 		   "\"Save that\" (or \"save this\") while pointing at an object means keep that one object as a reusable item: "
 		   "use the pointed object_id with save_prefab when that tool exists, naming it from what it is (\"tv\") unless the "
 		   "user gave a name. "
+		   "Grabbing is opt-in per object: by default nothing can be picked up by hand, so what you build stays put. "
+		   "When the user wants something grabbable (\"make this grabbable\", \"let me pick that up\", a ball to throw), set "
+		   "metadata/grabbable to true on it with set_properties (or in create_node's properties); null or false turns it off. "
+		   "Then the user can grab it with grip by touching or pointing, in edit and play mode, and throw it if it has "
+		   "physics (grab/release show in get_events). On a RigidBody3D piece inside an object only that piece is taken; "
+		   "false on a part of a grabbable object pins that part. Only mark things the user asked for or that obviously "
+		   "should be picked up (a ball in a game). "
+		   "World memory: after building something lasting or learning what the user wants in this world, add it to "
+		   "world_notes (a line or two, with object ids) so you remember it next session; read them when a world loads. "
 		   "After a visual change that matters, capture_view to check it looks right.";
 }
 
 bool WorldTools::handles(const std::string &n) {
 	static const char *names[] = { "get_scene_tree", "inspect", "query_region", "get_class_info", "create_node",
 		"set_properties", "delete_node", "reparent_node", "capture_view", "get_events", "import_model", "search_models",
-		"save_world", "load_world", "new_world", "list_worlds" };
+		"save_world", "load_world", "new_world", "list_worlds", "set_environment", "world_notes", "add_physics" };
 	for (const char *x : names) {
 		if (n == x) {
 			return true;
@@ -260,6 +298,9 @@ ToolResult WorldTools::call(const std::string &n, const json &a) {
 	if (n == "load_world") return load_world(a);
 	if (n == "new_world") return new_world(a);
 	if (n == "list_worlds") return list_worlds(a);
+	if (n == "set_environment") return set_environment(a);
+	if (n == "world_notes") return world_notes(a);
+	if (n == "add_physics") return add_physics(a);
 	return err("unknown tool: " + n);
 }
 
@@ -1116,50 +1157,28 @@ ToolResult WorldTools::get_events(const json &a) {
 }
 
 void WorldTools::log(const std::string &p_type, json p_data) {
+	if (devlog::dev()) {
+		devlog::event(p_type, p_data); // the session log gets the same events, between the rest
+	}
 	events.add(p_type, std::move(p_data), uptime);
 }
 
 void WorldTools::on_button(const String &p_button, const String &p_hand, bool p_pressed) {
+	if (p_button == "grip_click") {
+		return; // grab and release are logged by the grab code (world_grab.cpp), with the object actually taken
+	}
 	Node3D *hand = p_hand == "left_hand" ? s.left_hand : s.right_hand;
 	if (!hand) {
 		return;
 	}
-	json data = { { "hand", to_std(p_hand) }, { "button", to_std(p_button) } };
-	bool grip = p_button == "grip_click";
-	if (grip) {
-		// What the hand is closing on: something within 10 cm of the hand, else what it points at.
-		Vector3 hp = hand->get_global_position();
-		String near;
-		double best = 0.1;
-		for (int i = 0; s.objects && i < s.objects->get_child_count(); i++) {
-			AABB b;
-			if (world_aabb(s.objects->get_child(i), b)) {
-				double d = (hp.clamp(b.position, b.position + b.size) - hp).length();
-				if (d <= best) {
-					best = d;
-					near = s.objects->get_child(i)->get_name();
-				}
-			}
-		}
-		if (!near.is_empty()) {
-			data["object"] = to_std(near);
-			data["how"] = "touching";
-		}
+	json data = { { "hand", to_std(p_hand) }, { "button", to_std(p_button) }, { "pressed", p_pressed } };
+	Dictionary hit = raycast(hand->get_global_transform());
+	if (!hit.is_empty()) {
+		json h = hit_json(hit);
+		data["pointing_at"] = h["object"];
+		data["point"] = h["point"];
 	}
-	if (!data.contains("object")) {
-		Dictionary hit = raycast(hand->get_global_transform());
-		if (!hit.is_empty()) {
-			json h = hit_json(hit);
-			data["pointing_at"] = h["object"];
-			data["point"] = h["point"];
-		}
-	}
-	if (grip) {
-		log(p_pressed ? "grab" : "release", data);
-	} else {
-		data["pressed"] = p_pressed;
-		log("button", data);
-	}
+	log("button", data);
 }
 
 void WorldTools::track_target(int p_which, const Transform3D &p_from, double p_dt) {
@@ -1194,6 +1213,7 @@ void WorldTools::track_target(int p_which, const Transform3D &p_from, double p_d
 
 void WorldTools::process(double p_delta) {
 	uptime += p_delta;
+	grab_tick(p_delta);
 
 	for (size_t i = 0; i < captures.size();) {
 		Capture &c = captures[i];
@@ -1229,6 +1249,7 @@ void WorldTools::process(double p_delta) {
 		imports.erase(imports.begin() + i);
 	}
 
+	physics_tick();
 	autosave_tick(p_delta);
 
 	sample_timer += p_delta;

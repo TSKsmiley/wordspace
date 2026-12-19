@@ -4,8 +4,12 @@
 #include "world_tools.h"
 
 #include <godot_cpp/classes/light3d.hpp>
+#include <godot_cpp/core/object.hpp>
 
 #include <godot_cpp/classes/box_mesh.hpp>
+#include <godot_cpp/classes/cylinder_mesh.hpp>
+#include <godot_cpp/classes/torus_mesh.hpp>
+#include <godot_cpp/classes/capsule_mesh.hpp>
 #include <godot_cpp/classes/sphere_mesh.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -36,21 +40,31 @@ bool is_read_only(const std::string &p_name) {
 }
 
 const Color AMBER(1.0, 0.7, 0.25);
+// Pacing for someone who has never seen the tutorial.
+const double SENTENCE_GAP = 0.5; // silence between two narrated sentences
+const double DONE_PAUSE = 2.5; // "Nice!" stays up at least this long
+const double QUIET_BEFORE_NEXT = 1.0; // the next step waits until the voice has been quiet this long
+const double MAX_WAIT = 25.0; // ... but never longer than this after a step is done
 const Color GREEN(0.3, 1.0, 0.6);
+const Color HINT(0.55, 0.85, 1.0); // the talk-button hint: the pointer ray's blue
+const Color HINT_GLOW(0.15, 0.5, 1.0);
 
 } // namespace
 
 const std::vector<Tutorial::Step> &Tutorial::steps() {
 	static const std::vector<Step> s = {
-		{ "talk", "Talk to me",
-				"We're building a living room. Hold B or Y on either controller and say \"put a cosy rug in the middle of the floor\". Let go when you're done.",
-				"We're building a living room. Hold Space and say \"put a cosy rug in the middle of the floor\". Let go when you're done.", Check::AnyChange },
+		{ "hello", "Say hello",
+				"Hold the glowing B or Y button and say \"hello\". Let go when you're done.",
+				"Hold Space and say \"hello\". Let go when you're done.", Check::Reply },
+		{ "talk", "Ask for something",
+				"We're building a living room. Hold the button again and say \"put a cosy rug in the middle of the floor\".",
+				"We're building a living room. Hold Space again and say \"put a cosy rug in the middle of the floor\".", Check::AnyChange },
 		{ "sofa", "Point and say \"there\"",
 				"Point a controller at the floor and say \"put a sofa there\". I see where you point as you say the word.",
 				"Aim the crosshair at the floor and say \"put a sofa there\". I see where you aim as you say the word.", Check::There },
 		{ "move", "Move things",
-				"Point at the sofa and say \"move this\", then point somewhere else and say \"there\".",
-				"Aim at the sofa and say \"move this\", then aim somewhere else and say \"there\".", Check::This },
+				"Point at the sofa and say \"move this\", then point at an empty spot on the floor and say \"there\".",
+				"Aim at the sofa and say \"move this\", then aim at an empty spot on the floor and say \"there\".", Check::This },
 		{ "table", "Show sizes with your hands",
 				"Hold your hands apart and say \"put a coffee table this wide in front of the sofa\". I measure the gap between your hands.",
 				"On a headset you show sizes with your hands. Here, say a size: \"put a coffee table one metre wide in front of the sofa\".", Check::Hands },
@@ -105,10 +119,22 @@ void Tutorial::stop() {
 	}
 	buttons.clear();
 	dots.clear();
+	for (TalkHint &h : talk_hints) {
+		if (h.button && ObjectDB::get_instance(h.button_id) == h.button) {
+			h.button->set_material_overlay(Ref<Material>());
+		}
+		if (h.root->get_parent()) {
+			h.root->get_parent()->remove_child(h.root);
+		}
+		h.root->queue_free();
+	}
+	talk_hints.clear();
+	force_talk_hint = false;
 	panel->get_parent()->remove_child(panel);
 	panel->queue_free();
 	panel = nullptr;
 	counter = title = body = nullptr;
+	speech.clear();
 	satisfied = false;
 	done_flash = false;
 	next_at = -1.0;
@@ -195,11 +221,340 @@ void Tutorial::build_panel() {
 	}
 
 	buttons.glow = 0.6;
-	buttons.add(panel, "skip", "Skip", "", Color(0.6, 0.65, 0.8), Vector2(0.3, 0.1), Transform3D(Basis(), Vector3(-0.2, -h / 2 - 0.09, 0)));
-	buttons.add(panel, "lobby", "Lobby", "", Color(0.65, 0.4, 1.0), Vector2(0.3, 0.1), Transform3D(Basis(), Vector3(0.2, -h / 2 - 0.09, 0)));
+	buttons.add(panel, "voice", "Voice on", "", Color(0.35, 0.8, 0.75), Vector2(0.3, 0.1), Transform3D(Basis(), Vector3(-0.35, -h / 2 - 0.09, 0)));
+	buttons.add(panel, "skip", "Skip", "", Color(0.6, 0.65, 0.8), Vector2(0.3, 0.1), Transform3D(Basis(), Vector3(0, -h / 2 - 0.09, 0)));
+	buttons.add(panel, "lobby", "Lobby", "", Color(0.65, 0.4, 1.0), Vector2(0.3, 0.1), Transform3D(Basis(), Vector3(0.35, -h / 2 - 0.09, 0)));
 	for (auto &c : buttons.cards) {
 		c->title->set_position(Vector3(0, -0.012, 0.02)); // centred: no subtitle
 	}
+	update_voice_button();
+	build_talk_hints();
+}
+
+void Tutorial::build_talk_hints() {
+	// SteamOS-style callouts: a thin blue ring round the B/Y button, and a label
+	// floating beside the controller on a thin blue line. The label hangs on a
+	// spring, so when you move the controller it trails behind and the line
+	// stretches and shrinks.
+	// Where B and Y sit, from the aim pose (fingers forward, -Z): on the top face,
+	// a few centimetres back from the tip; the ring covers a centimetre or two of error.
+	const Vector3 button(0.0, 0.02, 0.05);
+	auto unshaded = [](const Color &c, bool add) {
+		Ref<StandardMaterial3D> m;
+		m.instantiate();
+		m->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+		m->set_albedo(c);
+		m->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+		if (add) {
+			m->set_blend_mode(BaseMaterial3D::BLEND_MODE_ADD);
+		}
+		m->set_flag(BaseMaterial3D::FLAG_DISABLE_DEPTH_TEST, true); // seen through the controller model
+		m->set_flag(BaseMaterial3D::FLAG_DISABLE_FOG, true);
+		m->set_render_priority(10);
+		return m;
+	};
+	hint_mat = unshaded(HINT, false);
+	glow_mat = unshaded(Color(HINT_GLOW, 0.6), true);
+	// Over the real button: drawn on top of its own material, adding blue light.
+	button_glow = unshaded(Color(HINT_GLOW, 0.6), true);
+	button_glow->set_flag(BaseMaterial3D::FLAG_DISABLE_DEPTH_TEST, false);
+	Ref<StandardMaterial3D> panel_mat = unshaded(Color(0.04, 0.06, 0.1, 0.82), false);
+	panel_mat->set_render_priority(11);
+	for (Node3D *hand : { links.left_hand, links.right_hand }) {
+		if (!hand) {
+			continue;
+		}
+		bool left = hand == links.left_hand;
+		TalkHint h;
+		h.left = left;
+		h.root = memnew(Node3D);
+		h.root->set_name("TutorialTalkHint");
+		h.root->set_position(button);
+		h.root->set_visible(false);
+		hand->add_child(h.root);
+
+		// The button itself glows: the controller model's B/Y part gets a glowing
+		// overlay once it is found (see update_talk_hints). Until then, or if the
+		// runtime's model has no such part, a soft glowing dot sits where it should be.
+		h.dot = memnew(MeshInstance3D);
+		Ref<SphereMesh> dm;
+		dm.instantiate();
+		dm->set_radius(0.0075);
+		dm->set_height(0.004);
+		dm->set_radial_segments(24);
+		dm->set_rings(6);
+		h.dot->set_mesh(dm);
+		h.dot->set_material_override(glow_mat);
+		h.dot->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+		h.root->add_child(h.dot);
+		h.hand = hand;
+
+		// The line: a unit cylinder stretched between the button and the label each frame.
+		h.line = memnew(MeshInstance3D);
+		Ref<CylinderMesh> lm;
+		lm.instantiate();
+		lm->set_top_radius(1.0);
+		lm->set_bottom_radius(1.0);
+		lm->set_height(1.0);
+		lm->set_radial_segments(6);
+		lm->set_rings(1);
+		h.line->set_mesh(lm);
+		h.line->set_material_override(hint_mat);
+		h.line->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+		h.line->set_as_top_level(true);
+		h.root->add_child(h.line);
+
+		// The floating label: white text on a dark glassy pill with a thin blue edge.
+		h.badge = memnew(Node3D);
+		h.badge->set_name("badge");
+		h.badge->set_as_top_level(true);
+		h.root->add_child(h.badge);
+		auto pill = [&](double radius, double length, const Ref<StandardMaterial3D> &mat, double z) {
+			MeshInstance3D *mi = memnew(MeshInstance3D);
+			Ref<CapsuleMesh> pm;
+			pm.instantiate();
+			pm->set_radius(radius);
+			pm->set_height(length);
+			pm->set_radial_segments(24);
+			pm->set_rings(4);
+			mi->set_mesh(pm);
+			mi->set_rotation_degrees(Vector3(0, 0, 90));
+			mi->set_scale(Vector3(1, 1, 0.02)); // flat
+			mi->set_position(Vector3(0, 0, z));
+			mi->set_material_override(mat);
+			mi->set_cast_shadows_setting(GeometryInstance3D::SHADOW_CASTING_SETTING_OFF);
+			h.badge->add_child(mi);
+		};
+		pill(0.0118, 0.132, hint_mat, -0.0004); // the edge, peeking out round the panel
+		pill(0.0108, 0.13, panel_mat, 0.0);
+		Label3D *l = memnew(Label3D);
+		l->set_name("label");
+		l->set_text(left ? "Hold Y to talk" : "Hold B to talk");
+		l->set_font_size(36);
+		l->set_outline_size(0);
+		l->set_pixel_size(0.0004);
+		l->set_draw_flag(Label3D::FLAG_DISABLE_DEPTH_TEST, true);
+		l->set_draw_flag(Label3D::FLAG_SHADED, false);
+		l->set_render_priority(12);
+		l->set_position(Vector3(0, 0, 0.0004));
+		h.badge->add_child(l);
+		talk_hints.push_back(h);
+	}
+}
+
+MeshInstance3D *Tutorial::find_button(Node3D *p_hand, bool p_left) {
+	// The runtime's controller model (XR_EXT_render_model) is a glTF scene under
+	// the hand; its parts are named by the vendor. Look for the B (right) or Y
+	// (left) button by name: "b_button", "button_b", "ButtonB", "y", ...
+	if (!p_hand) {
+		return nullptr;
+	}
+	Node *model = p_hand->find_child("ControllerModel", false, false);
+	if (!model || model->get_child_count() == 0) {
+		return nullptr;
+	}
+	const String want = p_left ? "y" : "b";
+	MeshInstance3D *found = nullptr;
+	PackedStringArray names;
+	std::vector<Node *> stack = { model };
+	while (!stack.empty() && names.size() < 200) {
+		Node *n = stack.back();
+		stack.pop_back();
+		for (int i = n->get_child_count() - 1; i >= 0; i--) {
+			stack.push_back(n->get_child(i));
+		}
+		names.push_back(n->get_name());
+		// Split "ButtonB" / "button_b" / "b-button" into lowercase words.
+		String name = n->get_name();
+		String spaced;
+		for (int i = 0; i < name.length(); i++) {
+			char32_t c = name[i];
+			if (i > 0 && c >= 'A' && c <= 'Z' && name[i - 1] >= 'a' && name[i - 1] <= 'z') {
+				spaced += " ";
+			}
+			spaced += String::chr(c);
+		}
+		PackedStringArray words = spaced.to_lower().replace("_", " ").replace("-", " ").replace("/", " ").replace(".", " ").split(" ", false);
+		bool letter = words.has(want) || words.has(want + String("button")) || words.has(String("button") + want);
+		if (!found && letter) {
+			// The part itself, or the first mesh under it.
+			Node *m = n;
+			std::vector<Node *> sub = { n };
+			MeshInstance3D *mesh = nullptr;
+			while (!sub.empty() && !mesh) {
+				Node *x = sub.back();
+				sub.pop_back();
+				mesh = Object::cast_to<MeshInstance3D>(x);
+				for (int i = x->get_child_count() - 1; i >= 0; i--) {
+					sub.push_back(x->get_child(i));
+				}
+			}
+			(void)m;
+			found = mesh;
+		}
+	}
+	if (!logged_model_parts) {
+		logged_model_parts = true;
+		UtilityFunctions::print("[tutorial] controller model parts: " + String(", ").join(names));
+	}
+	UtilityFunctions::print(found ? vformat("[tutorial] %s button found in the controller model: %s", want.to_upper(), found->get_name())
+								  : vformat("[tutorial] no %s button in the controller model; showing a glowing dot instead", want.to_upper()));
+	if (!found) {
+		return nullptr;
+	}
+	return found;
+}
+
+void Tutorial::update_talk_hints(double p_delta) {
+	const Step &s = steps()[step];
+	bool show = (links.xr || force_talk_hint) && !done_flash && (std::string(s.id) == "hello" || std::string(s.id) == "talk");
+	for (size_t i = 0; i < talk_hints.size(); i++) {
+		TalkHint &h = talk_hints[i];
+		// On flatscreen (tests) both controllers sit in one spot: show one.
+		bool vis = show && (links.xr || i + 1 == talk_hints.size());
+		if (vis && !h.root->is_visible()) {
+			h.settled = false;
+		}
+		h.root->set_visible(vis);
+		if (!vis && h.button && ObjectDB::get_instance(h.button_id) == h.button) {
+			h.button->set_material_overlay(Ref<Material>());
+			h.button = nullptr;
+		}
+	}
+	if (!show) {
+		return;
+	}
+	double pulse = 0.5 + 0.5 * std::sin(t * 4.0);
+	glow_mat->set_albedo(Color(HINT_GLOW, 0.45 + 0.5 * pulse));
+	button_glow->set_albedo(Color(HINT_GLOW, 0.5 + 0.5 * pulse));
+	Vector3 eye = links.head ? links.head->get_global_position() : Vector3(0, 1.6, 0);
+	double dt = std::min(p_delta, 1.0 / 30.0);
+	for (TalkHint &h : talk_hints) {
+		if (!h.root->is_visible_in_tree()) {
+			continue;
+		}
+		if (h.button && ObjectDB::get_instance(h.button_id) != h.button) {
+			h.button = nullptr; // the model was replaced: look again
+		}
+		if (!h.button && t >= h.next_search) {
+			h.next_search = t + 1.0; // the runtime's model can load late
+			h.button = find_button(h.hand, h.left);
+			if (h.button) {
+				h.button_id = h.button->get_instance_id();
+				h.button->set_material_overlay(button_glow);
+			}
+		}
+		h.dot->set_visible(h.button == nullptr);
+
+		// Where the label wants to be: above the controller and out to its side.
+		Transform3D bx = h.root->get_global_transform();
+		Vector3 from = bx.origin;
+		Vector3 side = bx.basis.get_column(0);
+		side.y = 0;
+		side = side.length() > 0.01 ? side.normalized() : Vector3(1, 0, 0);
+		Vector3 target = from + Vector3(0, 0.085, 0) + side * (h.left ? -0.07 : 0.07);
+		if (!h.settled) {
+			h.pos = target;
+			h.vel = Vector3();
+			h.settled = true;
+		}
+		// A soft spring with a little bounce: it trails behind and swings back.
+		const double k = 70.0, damping = 9.0;
+		Vector3 acc = (target - h.pos) * k - h.vel * damping;
+		h.vel += acc * dt;
+		h.pos += h.vel * dt;
+		if (h.pos.distance_to(target) > 0.5) {
+			h.pos = target + (h.pos - target).normalized() * 0.5; // never lost behind you
+		}
+		// Face the viewer, upright.
+		Vector3 away = h.pos - eye;
+		Basis facing = (away.length() > 0.01 && std::abs(away.normalized().y) < 0.98) ? Basis::looking_at(away, Vector3(0, 1, 0)) : Basis();
+		h.badge->set_global_transform(Transform3D(facing, h.pos));
+
+		// The line runs from the ring's edge to the bottom of the label.
+		Vector3 to = h.pos - Vector3(0, 0.0118, 0);
+		Vector3 dir = to - from;
+		double len = dir.length();
+		if (len < 0.02) {
+			h.line->set_visible(false);
+			continue;
+		}
+		dir /= len;
+		Vector3 start = from + dir * 0.012;
+		len -= 0.012;
+		Vector3 y = dir;
+		Vector3 x = y.cross(std::abs(y.y) < 0.9 ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalized();
+		Vector3 z = x.cross(y);
+		const double r = 0.0006;
+		h.line->set_global_transform(Transform3D(Basis(x * r, y * len, z * r).transposed(), start + y * (len / 2)));
+		h.line->set_visible(true);
+	}
+}
+
+void Tutorial::update_voice_button() {
+	if (MenuCard *b = buttons.find("voice")) {
+		b->title->set_text(links.narrate ? "Voice on" : "Voice off");
+	}
+}
+
+void Tutorial::set_narrate(bool p_on) {
+	if (links.narrate == p_on) {
+		return;
+	}
+	links.narrate = p_on;
+	if (links.save_narrate) {
+		links.save_narrate(p_on);
+	}
+	speech.clear();
+	if (!p_on) {
+		if (links.hush) {
+			links.hush();
+		}
+		awaiting_audio = false;
+	} else if (panel && !done_flash) {
+		speak_step(); // read out the step you're on
+	}
+	if (panel) {
+		update_voice_button();
+	}
+	UtilityFunctions::print(vformat("[tutorial] narration %s", p_on ? "on" : "off"));
+}
+
+void Tutorial::speak_step() {
+	speech.clear();
+	if (!links.narrate || !links.say) {
+		return;
+	}
+	const Step &s = steps()[step];
+	speech.push_back(String::utf8(s.title).replace("\"", "") + ".");
+	for (const String &part : step_text(s).replace("\"", "").split(". ", false)) {
+		String p = part.strip_edges();
+		if (!p.is_empty()) {
+			speech.push_back(p.ends_with(".") || p.ends_with("!") || p.ends_with("?") ? p : p + ".");
+		}
+	}
+}
+
+bool Tutorial::voice_busy() const {
+	return awaiting_audio || (links.speaking && links.speaking()) || t - last_voice < QUIET_BEFORE_NEXT;
+}
+
+void Tutorial::update_speech() {
+	bool playing = links.speaking && links.speaking();
+	if (playing) {
+		awaiting_audio = false;
+		last_voice = t;
+	} else if (awaiting_audio && t - said_at > 4.0) {
+		awaiting_audio = false; // no audio came (no voice installed, or piper is slow): don't hang
+	}
+	if (speech.empty() || playing || awaiting_audio || t - last_voice < SENTENCE_GAP) {
+		return;
+	}
+	String next = speech.front();
+	speech.pop_front();
+	links.say(next);
+	awaiting_audio = links.speaking != nullptr;
+	said_at = t;
 }
 
 void Tutorial::show_step(bool p_speak) {
@@ -207,6 +562,7 @@ void Tutorial::show_step(bool p_speak) {
 	satisfied = false;
 	done_flash = false;
 	turn = Turn();
+	step_pointed = false;
 	seen_status = seen_reply = 0.0;
 	interact_baseline = interact_state();
 	counter->set_text(vformat("TUTORIAL   %d / %d", step + 1, (int)steps().size()));
@@ -225,8 +581,8 @@ void Tutorial::show_step(bool p_speak) {
 		b->title->set_text(s.check == Check::Finish ? "Done" : (manual ? "Next" : "Skip"));
 	}
 	UtilityFunctions::print(vformat("[tutorial] step %d: %s", step + 1, String::utf8(s.id)));
-	if (p_speak && links.say) {
-		links.say(String::utf8(s.title) + ". " + step_text(s).replace("\"", ""));
+	if (p_speak) {
+		speak_step();
 	}
 }
 
@@ -242,7 +598,9 @@ void Tutorial::complete() {
 		dots[step]->set_albedo(GREEN);
 		dots[step]->set_emission(GREEN);
 	}
-	next_at = t + 1.6;
+	next_at = t + DONE_PAUSE;
+	done_at = t;
+	speech.clear(); // don't keep reading out a step that's done
 	UtilityFunctions::print(vformat("[tutorial] step %d done", step + 1));
 }
 
@@ -255,6 +613,10 @@ void Tutorial::skip() {
 		return;
 	}
 	step++;
+	if (links.hush && links.narrate) {
+		links.hush(); // stop reading the old step
+	}
+	awaiting_audio = false;
 	show_step(true);
 }
 
@@ -313,7 +675,14 @@ void Tutorial::process(double p_delta) {
 		}
 	}
 
+	update_speech();
+	update_talk_hints(p_delta);
+
 	String chosen = buttons.process(p_delta);
+	if (chosen == "voice") {
+		set_narrate(!links.narrate);
+		return;
+	}
 	if (chosen == "skip") {
 		skip();
 		return;
@@ -325,7 +694,8 @@ void Tutorial::process(double p_delta) {
 		return;
 	}
 
-	if (done_flash && t >= next_at) {
+	// Move on once "Nice!" has shown for a while and Claude has finished talking.
+	if (done_flash && t >= next_at && (!voice_busy() || t - done_at > MAX_WAIT)) {
 		next_at = -1.0;
 		step = std::min(step + 1, (int)steps().size() - 1);
 		show_step(true);
@@ -406,10 +776,12 @@ void Tutorial::on_request(const String &p_text, const json &p_pointing, const js
 				if ((w == "this" || w == "that" || w == "these" || w == "those") && hit.is_object() &&
 						!hit.value("object_id", std::string()).empty()) {
 					turn.pointed_at_object = true;
+					step_pointed = true;
 				}
 			}
 		}
 	}
+	requested = true;
 	if (p_hands.is_array() && !p_hands.empty()) {
 		turn.hands = true;
 	}
@@ -418,12 +790,15 @@ void Tutorial::on_request(const String &p_text, const json &p_pointing, const js
 bool Tutorial::check_turn() const {
 	const Step &s = steps()[step];
 	switch (s.check) {
+		case Check::Reply:
+			return requested;
 		case Check::AnyChange:
 			return turn.changed;
 		case Check::There:
 			return turn.changed && (turn.words.count("there") || turn.words.count("here"));
 		case Check::This:
-			return turn.changed && turn.pointed_at_object;
+			// Any object counts, and Claude may ask where first and move it on the next turn.
+			return turn.changed && (turn.pointed_at_object || step_pointed);
 		case Check::Hands:
 			return turn.changed && (turn.hands || !links.xr);
 		case Check::Tool: {
@@ -456,10 +831,14 @@ void Tutorial::on_turn_done(bool p_error) {
 	if (!panel) {
 		return;
 	}
+	if (!satisfied && !p_error && check_turn()) {
+		satisfied = true; // the "hello" step: any answered request
+	}
 	if (satisfied && !done_flash) {
 		complete();
 	}
 	turn = Turn();
+	requested = false;
 }
 
 json Tutorial::context() const {
@@ -473,7 +852,7 @@ json Tutorial::context() const {
 }
 
 json Tutorial::state() const {
-	json j = { { "active", panel != nullptr } };
+	json j = { { "active", panel != nullptr }, { "narrate", links.narrate } };
 	if (panel) {
 		j["step"] = steps()[step].id;
 		j["index"] = step;
@@ -481,6 +860,15 @@ json Tutorial::state() const {
 		j["completed"] = done_flash;
 		j["title"] = to_std(title->get_text());
 		j["skip_label"] = to_std(const_cast<MenuCards &>(buttons).find("skip")->title->get_text());
+		j["voice_label"] = to_std(const_cast<MenuCards &>(buttons).find("voice")->title->get_text());
+		j["queued_speech"] = (int)speech.size();
+		j["talk_hint"] = !talk_hints.empty() && talk_hints.back().root->is_visible();
+		j["talk_hints"] = (int)talk_hints.size();
+		if (!talk_hints.empty()) {
+			const TalkHint &h = talk_hints.back();
+			j["talk_button"] = h.button ? to_std(String(h.button->get_name())) : std::string();
+			j["talk_dot"] = h.dot->is_visible();
+		}
 		Vector3 p = panel->get_global_position();
 		j["panel_position"] = { p.x, p.y, p.z };
 	}
@@ -502,8 +890,43 @@ ToolResult Tutorial::test_tool(const json &p_args) {
 	} else if (action == "skip") {
 		skip();
 	} else if (action == "advance") {
-		// Skip the 1.6 s "Nice!" pause.
+		// Skip the "Nice!" pause and the wait for the voice.
 		next_at = t;
+		done_at = t - MAX_WAIT - 1.0;
+	} else if (action == "fake_controller_model") {
+		// A stand-in for the runtime's model on the right hand, with a B button part.
+		if (links.right_hand && !links.right_hand->find_child("ControllerModel", false, false)) {
+			Node3D *m = memnew(Node3D);
+			m->set_name("ControllerModel");
+			links.right_hand->add_child(m);
+			Node3D *root = memnew(Node3D);
+			root->set_name("Controller_R");
+			m->add_child(root);
+			MeshInstance3D *b = memnew(MeshInstance3D);
+			b->set_name("ButtonB");
+			Ref<SphereMesh> sm;
+			sm.instantiate();
+			sm->set_radius(0.006);
+			sm->set_height(0.006);
+			b->set_mesh(sm);
+			b->set_position(Vector3(0.0, 0.02, 0.05));
+			root->add_child(b);
+		}
+	} else if (action == "show_talk_hint") {
+		force_talk_hint = p_args.value("on", true);
+		update_talk_hints(0.0);
+	} else if (action == "narrate") {
+		set_narrate(p_args.value("on", true));
+	} else if (action == "press") {
+		// Press a panel button as if clicked: "voice", "skip" or "lobby".
+		std::string id = p_args.value("button", std::string());
+		if (id == "voice") {
+			set_narrate(!links.narrate);
+		} else if (id == "skip") {
+			skip();
+		} else {
+			return { "unknown button", true };
+		}
 	} else if (action != "state") {
 		return { "unknown action", true };
 	}

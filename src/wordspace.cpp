@@ -2,6 +2,7 @@
 
 #include <godot_cpp/classes/box_mesh.hpp>
 #include <godot_cpp/classes/box_shape3d.hpp>
+#include <godot_cpp/classes/config_file.hpp>
 #include <godot_cpp/classes/audio_stream_generator.hpp>
 #include <godot_cpp/classes/capsule_mesh.hpp>
 #include <godot_cpp/classes/torus_mesh.hpp>
@@ -36,6 +37,7 @@
 #include <godot_cpp/classes/xr_server.hpp>
 
 #include "json_util.h"
+#include "version.h"
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
@@ -47,6 +49,60 @@ using wordspace::ToolResult;
 namespace godot {
 
 namespace {
+
+// "turn foveated rendering off", "disable foveation", also as whisper mishears it ("phogated rendering",
+// "this able foveuation"). Returns -1 (not a foveation command), 0 off, 1 on (eye), 2 fixed.
+int parse_foveation_speech(const std::string &p_text) {
+	std::string t;
+	for (char c : p_text) {
+		t += (char)std::tolower((unsigned char)c);
+	}
+	std::vector<std::string> w;
+	std::string cur;
+	for (char c : t) {
+		if (std::isalpha((unsigned char)c)) {
+			cur += c;
+		} else if (!cur.empty()) {
+			w.push_back(cur);
+			cur.clear();
+		}
+	}
+	if (!cur.empty()) {
+		w.push_back(cur);
+	}
+	if (w.empty() || w.size() > 8) {
+		return -1;
+	}
+	bool fov = false, rendering = false, misheard = false;
+	for (const std::string &x : w) {
+		rendering |= x == "rendering";
+		bool fo = x.rfind("fo", 0) == 0 || x.rfind("pho", 0) == 0 || x.rfind("fe", 0) == 0;
+		if ((fo && (x.find("vat") != std::string::npos || x.find("veat") != std::string::npos || x.find("vuat") != std::string::npos ||
+					x.find("veuat") != std::string::npos || x.find("vea") != std::string::npos)) ||
+				x.rfind("fovea", 0) == 0 || x.rfind("foveu", 0) == 0) {
+			fov = true;
+		}
+		if (fo && x.size() >= 6 && x.substr(x.size() - 3) == "ted") {
+			misheard = true; // "phogated", "fovated": only with "rendering" ("forested hill" is not it)
+		}
+	}
+	fov |= misheard && rendering;
+	if (!fov) {
+		return -1;
+	}
+	auto has = [&](const char *a) { return std::find(w.begin(), w.end(), std::string(a)) != w.end(); };
+	if (has("fixed")) {
+		return 2;
+	}
+	bool off = has("off") || has("disable") || has("disabl") || has("disabled") || has("stop") || has("no") || has("without") ||
+			has("deactivate") || (has("able") && (has("this") || has("dis"))) || has("kill");
+	bool on = has("on") || has("enable") || has("enabled") || has("start") || has("activate") || has("eye") || has("back");
+	if (off == on) {
+		return -1;
+	}
+	(void)rendering;
+	return off ? 0 : 1;
+}
 
 const char *SYSTEM_PROMPT =
 		"You are the creator of Wordspace, a VR world the user is standing in. "
@@ -132,6 +188,8 @@ void Wordspace::_bind_methods() {
 	ClassDB::bind_method(D_METHOD("on_controller_button", "name", "hand"), &Wordspace::on_controller_button);
 	ClassDB::bind_method(D_METHOD("on_controller_button_released", "name", "hand"), &Wordspace::on_controller_button_released);
 	ClassDB::bind_method(D_METHOD("log_event", "type", "data"), &Wordspace::log_event, DEFVAL(Dictionary()));
+	ClassDB::bind_method(D_METHOD("on_xr_signal", "name"), &Wordspace::on_xr_signal);
+	ClassDB::bind_method(D_METHOD("on_xr_refresh_rate", "rate"), &Wordspace::on_xr_refresh_rate);
 	ADD_PROPERTY(PropertyInfo(Variant::INT, "mcp_port"), "set_mcp_port", "get_mcp_port");
 	ADD_PROPERTY(PropertyInfo(Variant::STRING, "claude_path"), "set_claude_path", "get_claude_path");
 	ADD_SIGNAL(MethodInfo("claude_event", PropertyInfo(Variant::DICTIONARY, "event")));
@@ -145,6 +203,20 @@ void Wordspace::_ready() {
 	// Flatscreen mode for testing without a headset: automatic when OpenXR is not
 	// running, or forced with `-- --flat` on the command line.
 	PackedStringArray user_args = OS::get_singleton()->get_cmdline_user_args();
+	{
+		std::vector<std::string> args;
+		for (const String &a : user_args) {
+			args.push_back(to_std(a));
+		}
+		wordspace::devlog::start(args);
+		devlogger.instantiate();
+		OS::get_singleton()->add_logger(devlogger);
+	}
+	UtilityFunctions::print("[wordspace] Wordspace v", wordspace::version(), " (commit ", wordspace::version_commit(), ")");
+	if (!wordspace::devlog::path().empty()) {
+		UtilityFunctions::print("[wordspace] session log: ", to_godot(wordspace::devlog::path()),
+				wordspace::devlog::dev() ? " (development mode)" : " (errors only; dev_mode = true in " + to_godot(wordspace::devlog::settings_path()) + " logs everything)");
+	}
 	bool force_flat = user_args.has("--flat");
 	for (const String &a : user_args) {
 		if (a.begins_with("--claude=")) {
@@ -153,6 +225,8 @@ void Wordspace::_ready() {
 			mcp_port = a.substr(7).to_int(); // MCP server port, default 7878
 		} else if (a.begins_with("--graphics=")) {
 			graphics_arg = a.substr(11);
+		} else if (a.begins_with("--foveation=")) {
+			foveation_arg = a.substr(12); // eye|fixed|off (headset only)
 		} else if (a.begins_with("--say=")) {
 			pending_say = a.substr(6); // test request, pointed from the camera
 		} else if (a.begins_with("--world=")) {
@@ -163,6 +237,11 @@ void Wordspace::_ready() {
 	xr_active = !force_flat && openxr.is_valid() && openxr->is_initialized();
 	if (xr_active) {
 		get_viewport()->set_use_xr(true);
+		for (const char *sig : { "session_begun", "session_stopping", "session_synchronized", "session_focussed", "session_visible",
+					 "session_loss_pending", "instance_exiting", "pose_recentered" }) {
+			openxr->connect(sig, Callable(this, "on_xr_signal").bind(String(sig)));
+		}
+		openxr->connect("refresh_rate_changed", Callable(this, "on_xr_refresh_rate"));
 	} else {
 		UtilityFunctions::print("[wordspace] Flatscreen mode: right-drag to look, WASD/QE to move, hold Space to talk; the crosshair is your pointer.");
 	}
@@ -206,10 +285,46 @@ void Wordspace::_ready() {
 		ws.restore_last = !user_args.has("--fresh") && lobby_skipped(user_args);
 		world_tools.setup(ws);
 	}
+	{
+		wordspace::PerfMonitor::Setup ps;
+		ps.root = this;
+		ps.objects = objects_root;
+		ps.viewport = get_viewport();
+		ps.behaviors = &behaviors;
+		ps.mcp = &mcp;
+		ps.target_fps = [this]() { return graphics.target_fps(); };
+		ps.quality = [this]() { return std::string(wordspace::Graphics::name(graphics.level())); };
+		ps.foveation = [this]() { return std::string(wordspace::Graphics::foveation_name(graphics.foveation_mode())); };
+		ps.xr = xr_active;
+		perf.setup(ps);
+	}
 	start_mcp();
 	start_claude();
 	setup_voice();
 	setup_tts(user_args);
+	{
+		wordspace::VoiceMenu::Setup vs;
+		vs.root = this;
+		vs.head = camera;
+		vs.list = [this]() {
+			std::vector<wordspace::VoiceMenu::Voice> out;
+			PackedStringArray files = DirAccess::get_files_at(voice_dir);
+			for (const String &f : files) {
+				if (f.ends_with(".onnx")) {
+					out.push_back({ f.get_basename(), voice_dir + String("/") + f });
+				}
+			}
+			std::sort(out.begin(), out.end(), [](const auto &a, const auto &b) { return a.name < b.name; });
+			return out;
+		};
+		vs.preview = [this](const String &p) { preview_voice(p); };
+		vs.current = [this]() { return voice ? (voice_is_good ? good_model : perf_model) : String(); };
+		vs.use = [this](const String &p) { choose_voice(p); };
+		vs.status = [this](const String &t) { set_status(t); };
+		voice_menu.setup(vs);
+	}
+	wordspace::Locomotion::origin = origin;
+	wordspace::Locomotion::head = camera;
 	for (const String &a : user_args) {
 		if (a.begins_with("--seed-cube=")) {
 			// Test helper: start with a cube in the world, e.g. --seed-cube=0,0.15,-2
@@ -246,38 +361,95 @@ void Wordspace::setup_lobby(const PackedStringArray &p_args) {
 	ls.stop_tutorial = [this]() { tutorial.stop(); };
 	ls.quit = [this]() { get_tree()->quit(); };
 	// World save/load (world_save.cpp).
-	ls.slots.has_last = [this]() { return world_tools.has_autosave(); };
-	ls.slots.last_label = [this]() {
-		json info = world_tools.autosave_info();
+	// "saved 2 h ago" from a meta.json saved_at (local time; compared with local now so time zones cancel out).
+	auto saved_ago = [](const std::string &p_saved) {
+		if (p_saved.empty()) {
+			return String();
+		}
+		Time *tm = Time::get_singleton();
+		int64_t ago = tm->get_unix_time_from_datetime_string(tm->get_datetime_string_from_system(false, true)) - tm->get_unix_time_from_datetime_string(to_godot(p_saved));
+		return ago < 90 ? String("saved just now") : ago < 5400 ? vformat("saved %d min ago", (int)(ago / 60)) : ago < 129600 ? vformat("saved %d h ago", (int)(ago / 3600)) : vformat("saved %d days ago", (int)(ago / 86400));
+	};
+	auto objects_text = [](int n) { return vformat("%d object%s", n, n == 1 ? "" : "s"); };
+	ls.slots.has_last = [this]() { return world_tools.has_last_world(); };
+	ls.slots.last_label = [this, saved_ago, objects_text]() {
+		json info = world_tools.last_world_info();
 		if (!info.is_object()) {
 			return String("Your last world.");
 		}
-		String name = to_godot(info.value("world_name", std::string()));
+		String name = to_godot(info.value("name", std::string()));
 		String label = name.is_empty() ? String("Your last world") : name;
-		Time *tm = Time::get_singleton();
-		String saved = to_godot(info.value("saved_at", std::string()));
-		if (!saved.is_empty()) {
-			// saved_at is local time; compare with local now so time zones cancel out.
-			int64_t ago = tm->get_unix_time_from_datetime_string(tm->get_datetime_string_from_system(false, true)) - tm->get_unix_time_from_datetime_string(saved);
-			String when = ago < 90 ? String("just now") : ago < 5400 ? vformat("%d min ago", (int)(ago / 60)) : ago < 129600 ? vformat("%d h ago", (int)(ago / 3600)) : vformat("%d days ago", (int)(ago / 86400));
-			label += ", saved " + when;
+		String when = saved_ago(info.value("saved_at", std::string()));
+		if (!when.is_empty()) {
+			label += ", " + when;
 		}
-		int n = info.value("objects", 0);
-		return label + vformat(".\n%d object%s.", n, n == 1 ? "" : "s");
+		return label + ".\n" + objects_text(info.value("objects", 0)) + ".";
 	};
-	ls.slots.load_last = [this](std::string &err) { return world_tools.load_autosave(err); };
+	ls.slots.load_last = [this](std::string &err) { return world_tools.load_last_world(err); };
 	ls.slots.start_new = [this](const String &name, std::string &) {
 		world_tools.start_new_world(to_std(name));
 		return true;
 	};
+	ls.slots.list = [this, saved_ago, objects_text]() {
+		std::vector<wordspace::WorldEntry> out;
+		for (const json &w : world_tools.saved_worlds()) {
+			wordspace::WorldEntry e;
+			e.slug = to_godot(w.value("slug", std::string()));
+			e.name = to_godot(w.value("name", std::string()));
+			String when = saved_ago(w.value("saved_at", std::string()));
+			e.detail = (when.is_empty() ? String() : when + "\n") + objects_text(w.value("objects", 0));
+			out.push_back(e);
+		}
+		return out;
+	};
+	ls.slots.open = [this](const String &slug, std::string &err) { return world_tools.open_world(to_std(slug), err); };
+	ls.slots.find = [this](const String &name, std::string &err) {
+		std::string slug = world_tools.find_world(to_std(name), err);
+		return slug.empty() || slug[0] == '_' ? String() : to_godot(slug);
+	};
+	ls.slots.current_name = [this]() { return to_godot(world_tools.world_name()); };
 	ls.slots.save_current = [this](std::string &err) { return world_tools.save_autosave_now(err); };
 	ls.slots.set_saving = [this](bool on) { world_tools.set_saving_enabled(on); };
+	{
+		// Comfort: reduced motion (settings.cfg [comfort] reduced_motion).
+		Ref<ConfigFile> cfg;
+		cfg.instantiate();
+		if (cfg->load("user://settings.cfg") == OK) {
+			wordspace::Locomotion::reduced_motion = cfg->get_value("comfort", "reduced_motion", false);
+		}
+		wordspace::LobbySetting rm;
+		rm.id = "reduced_motion";
+		rm.title = "Reduced motion";
+		rm.on_text = "The stick moves a ghost of you.\nLet go and you jump there.";
+		rm.off_text = "The stick moves you smoothly.\nTurn on if moving makes you queasy.";
+		rm.words = { "reduced motion", "reduce motion", "reduced movement", "comfort mode", "ghost mode" };
+		rm.get = []() { return wordspace::Locomotion::reduced_motion; };
+		rm.set = [this](bool on) { set_reduced_motion(on); };
+		ls.settings.push_back(rm);
+	}
+	{
+		// Claude's voice: opens the voice menu (some voices annoy some people).
+		wordspace::LobbySetting vs;
+		vs.id = "voice";
+		vs.title = "Voice";
+		vs.on_text = "Claude's voice.\nPoint here to hear others and pick one.";
+		vs.action = [this]() { voice_menu.open(); };
+		vs.value = [this]() {
+			String m = voice_is_good ? good_model : perf_model;
+			String name = wordspace::VoiceMenu::display_name(m.get_file().get_basename());
+			int paren = name.find(" (");
+			return paren > 0 ? name.substr(0, paren) : name;
+		};
+		ls.settings.push_back(vs);
+	}
 	lobby.setup(ls);
 
 	wordspace::Tutorial::Setup ts;
 	ts.root = this;
 	ts.head = camera;
 	ts.objects = objects_root;
+	ts.left_hand = left_hand;
+	ts.right_hand = right_hand;
 	ts.status_panel = status_label;
 	ts.reply_panel = reply_label;
 	ts.xr = xr_active;
@@ -285,6 +457,26 @@ void Wordspace::setup_lobby(const PackedStringArray &p_args) {
 		if (voice) {
 			voice->say(to_std(t));
 		}
+	};
+	ts.speaking = [this]() { return voice_speaking; };
+	ts.hush = [this]() {
+		if (voice) {
+			voice->interrupt();
+		}
+	};
+	{
+		Ref<ConfigFile> cfg;
+		cfg.instantiate();
+		if (cfg->load("user://settings.cfg") == OK) {
+			ts.narrate = cfg->get_value("tutorial", "narrate", true);
+		}
+	}
+	ts.save_narrate = [](bool on) {
+		Ref<ConfigFile> cfg;
+		cfg.instantiate();
+		cfg->load("user://settings.cfg");
+		cfg->set_value("tutorial", "narrate", on);
+		cfg->save("user://settings.cfg");
 	};
 	ts.to_lobby = [this]() {
 		std::string err;
@@ -303,10 +495,103 @@ void Wordspace::_exit_tree() {
 	if (voice) {
 		voice->stop();
 	}
+	if (preview) {
+		preview->stop();
+	}
+	preview_playback.unref();
+	// Stop the audio streams and drop our references while the audio server still
+	// runs, or the microphone stream and its playback leak at exit.
+	for (AudioStreamPlayer *p : { mic_player, voice_player, preview_player }) {
+		if (p) {
+			p->stop();
+			p->set_stream(Ref<AudioStream>());
+		}
+	}
+	voice_playback.unref();
+	mic_capture.unref();
 	claude.stop();
 	mcp.stop();
 	world_tools.on_exit(); // autosave while the world is still here, before behaviors shut down
 	behaviors.shutdown();
+	if (devlogger.is_valid()) {
+		OS::get_singleton()->remove_logger(devlogger);
+		devlogger.unref();
+	}
+	wordspace::devlog::stop("quit");
+}
+
+void Wordspace::on_xr_signal(const String &p_name) {
+	std::string name = to_std(p_name);
+	if (name.rfind("session_", 0) == 0) {
+		xr_state = name.substr(8);
+	}
+	// Losing the session or tracking is worth knowing about even without development mode.
+	if (name == "session_loss_pending" || name == "instance_exiting") {
+		wordspace::devlog::always("xr", { { "event", name } });
+	} else {
+		wordspace::devlog::event("xr", { { "event", name } });
+	}
+}
+
+void Wordspace::on_xr_refresh_rate(double p_rate) {
+	wordspace::devlog::event("xr", { { "event", "refresh_rate_changed" }, { "hz", p_rate } });
+}
+
+void Wordspace::log_perf() {
+	const wordspace::PerfMonitor::Sample *x = perf.last_sample();
+	if (!x) {
+		return;
+	}
+	double budget = 1000.0 / std::max(1.0, graphics.target_fps());
+	if (hitch_pending) {
+		hitch_pending = false;
+		// A frame's costs show in the sample of the frame after it, so both go in.
+		auto parts = [](const wordspace::PerfMonitor::Sample &f) {
+			return json{ { "frame_ms", std::round(f.frame_ms * 10) / 10 }, { "process_ms", std::round(f.process_ms * 10) / 10 },
+				{ "physics_ms", std::round(f.physics_ms * 10) / 10 }, { "app_ms", std::round(f.app_ms * 10) / 10 },
+				{ "behaviors_ms", std::round(f.behaviors_ms * 10) / 10 }, { "render_cpu_ms", std::round(f.render_cpu_ms * 10) / 10 },
+				{ "gpu_ms", std::round(f.gpu_ms * 10) / 10 }, { "triangles", f.primitives }, { "nodes", f.nodes } };
+		};
+		std::vector<std::string> causes;
+		if (x->pipelines > hitch_frame.pipelines) {
+			causes.push_back("shader_compile");
+		}
+		if (std::max(hitch_frame.behaviors_ms, x->behaviors_ms) > budget * 0.5) {
+			causes.push_back("behaviors");
+		}
+		if (std::max(hitch_frame.physics_ms, x->physics_ms) > budget * 0.5) {
+			causes.push_back("physics");
+		}
+		if (std::max(hitch_frame.app_ms - hitch_frame.behaviors_ms, x->app_ms - x->behaviors_ms) > budget * 0.5) {
+			causes.push_back("app");
+		}
+		if (std::max(hitch_frame.render_cpu_ms, x->render_cpu_ms) > budget) {
+			causes.push_back("render");
+		}
+		if (causes.empty()) {
+			causes.push_back("unknown (outside the app: OS, runtime or the GPU)");
+		}
+		wordspace::devlog::event("hitch", { { "frame", parts(hitch_frame) }, { "next_frame", parts(*x) }, { "causes", causes },
+												  { "talking", talking }, { "claude_working", turns_pending > 0 } });
+	}
+	// 3x budget, at most one a second, and not while the headset is in standby (capped at 1 fps).
+	if (x->frame_ms > budget * 3.0 && uptime - last_hitch_log > 1.0 && uptime > 5.0 && (!xr_active || xr_state == "focussed")) {
+		hitch_pending = true;
+		hitch_frame = *x;
+		last_hitch_log = uptime;
+	}
+	// Wall clock, not uptime: the engine caps a frame's delta, so at 1 fps (headset in standby) uptime runs slow.
+	double wall = Time::get_singleton()->get_ticks_msec() / 1000.0;
+	if (wall >= next_perf_log) {
+		next_perf_log = wall + 5.0;
+		json d = perf.log_sample(5.0);
+		d.update(sys_counters.sample());
+		d["xr"] = xr_active ? xr_state : "flat";
+		d["mode"] = lobby.active() ? "lobby" : behaviors.play_mode ? "play" : "edit";
+		d["flying"] = locomotion.flying();
+		d["objects"] = objects_root ? objects_root->get_child_count() : 0;
+		wordspace::devlog::event("perf", std::move(d));
+	}
 }
 
 void Wordspace::build_rig() {
@@ -457,6 +742,20 @@ void Wordspace::build_rig() {
 		reply_label = make_panel("Reply", camera, Vector3(0, 0.32, -1.0), 0.0010, 1100);
 		reply_label->set_modulate(Color(0.85, 0.95, 1.0));
 	}
+	// The mode tag (EDIT / PLAY) sits under the status text.
+	wrist_mode = memnew(Label3D);
+	wrist_mode->set_name("Mode");
+	wrist_mode->set_text("EDIT");
+	wrist_mode->set_pixel_size(status_label->get_pixel_size() * 1.3);
+	wrist_mode->set_font_size(40);
+	wrist_mode->set_outline_size(10);
+	wrist_mode->set_draw_flag(Label3D::FLAG_DISABLE_DEPTH_TEST, true);
+	wrist_mode->set_billboard_mode(BaseMaterial3D::BILLBOARD_DISABLED);
+	wrist_mode->set_draw_flag(Label3D::FLAG_DOUBLE_SIDED, false);
+	wrist_mode->set_layer_mask(wordspace::WorldTools::HUD_LAYER);
+	wrist_mode->set_modulate(Color(0.45, 0.85, 1.0));
+	wrist_mode->set_position(Vector3(0, -status_label->get_pixel_size() * 300, 0));
+	status_label->add_child(wrist_mode);
 	set_status("Starting...");
 }
 
@@ -484,7 +783,7 @@ void Wordspace::build_world() {
 	sky_mat->set_sky_horizon_color(Color(0.66, 0.74, 0.86));
 	sky_mat->set_ground_horizon_color(Color(0.66, 0.74, 0.86));
 	sky_mat->set_ground_bottom_color(Color(0.18, 0.17, 0.16));
-	graphics.setup(get_viewport(), env.ptr(), sun, xr_active, graphics_arg);
+	graphics.setup(get_viewport(), env.ptr(), sun, xr_active, graphics_arg, foveation_arg);
 
 	StaticBody3D *floor = memnew(StaticBody3D);
 	floor->set_name("floor");
@@ -502,9 +801,10 @@ void Wordspace::build_world() {
 	CollisionShape3D *floor_shape = memnew(CollisionShape3D);
 	Ref<BoxShape3D> fs;
 	fs.instantiate();
-	fs->set_size(Vector3(20, 0.1, 20));
+	// 2 m thick: a thin floor lets fast physics bodies (a car) tunnel through it.
+	fs->set_size(Vector3(20, 2.0, 20));
 	floor_shape->set_shape(fs);
-	floor_shape->set_position(Vector3(0, -0.05, 0));
+	floor_shape->set_position(Vector3(0, -1.0, 0));
 	floor->add_child(floor_shape);
 	add_child(floor);
 
@@ -515,7 +815,7 @@ void Wordspace::build_world() {
 
 void Wordspace::start_mcp() {
 	mcp.set_tools(tool_definitions());
-	mcp.set_instructions(wordspace::WorldTools::instructions());
+	mcp.set_instructions(wordspace::WorldTools::instructions() + " " + wordspace::PerfMonitor::instructions());
 	if (!mcp.start("127.0.0.1", mcp_port)) {
 		set_status(vformat("MCP server could not open port %d", mcp_port));
 		UtilityFunctions::push_error(vformat("[wordspace] MCP server could not bind 127.0.0.1:%d", mcp_port));
@@ -576,6 +876,27 @@ void Wordspace::start_claude() {
 		"--append-system-prompt", std::string(SYSTEM_PROMPT) + BehaviorHost::system_prompt() + wordspace::RoomTools::system_prompt(),
 	};
 
+	// On the headset there is no interactive login: `claude setup-token` on a PC makes
+	// a long-lived token, saved as CLAUDE_CODE_OAUTH_TOKEN=... in this file. Any
+	// KEY=VALUE lines in it go into Claude Code's environment (values never logged).
+	{
+		String env_path = OS::get_singleton()->get_environment("HOME") + "/.config/wordspace/claude.env";
+		Ref<FileAccess> ef = FileAccess::open(env_path, FileAccess::READ);
+		if (ef.is_valid()) {
+			int n = 0;
+			while (!ef->eof_reached()) {
+				String line = ef->get_line().strip_edges();
+				if (line.is_empty() || line.begins_with("#") || line.find("=") <= 0) {
+					continue;
+				}
+				String key = line.get_slice("=", 0).strip_edges().trim_prefix("export ").strip_edges();
+				String value = line.substr(line.find("=") + 1).strip_edges().trim_prefix("\"").trim_suffix("\"");
+				OS::get_singleton()->set_environment(key, value);
+				n++;
+			}
+			UtilityFunctions::print(vformat("[wordspace] loaded %d setting%s from %s", n, n == 1 ? "" : "s", env_path));
+		}
+	}
 	std::string error;
 	if (!claude.start(to_std(program), args, to_std(world_dir), error)) {
 		set_status("Claude Code did not start: " + to_godot(error));
@@ -587,6 +908,7 @@ void Wordspace::start_claude() {
 }
 
 void Wordspace::_process(double p_delta) {
+	perf.begin_frame();
 	uptime += p_delta;
 	if (!pending_say.is_empty() && uptime > 2.0) {
 		Transform3D t = camera->get_global_transform();
@@ -608,13 +930,24 @@ void Wordspace::_process(double p_delta) {
 		}
 	}
 	mcp.drain([this](const std::string &name, const json &args) {
+		uint64_t t0 = Time::get_singleton()->get_ticks_usec();
 		ToolResult r = behaviors.run_tool(name, args, [&]() { return handle_tool(name, args); });
+		if (wordspace::devlog::dev()) {
+			json d = { { "name", name }, { "ms", std::round((Time::get_singleton()->get_ticks_usec() - t0) / 100.0) / 10.0 }, { "is_error", r.is_error },
+				{ "args", wordspace::devlog::clip_json(args, 1500) } };
+			if (r.is_error || name != "capture_view") {
+				d["result"] = wordspace::devlog::clip_json(r.value, r.is_error ? 2000 : 600);
+			}
+			wordspace::devlog::event("tool", std::move(d));
+		}
+		world_tools.note_tool_call(name); // before the result, so save_world/load_world set the saved state after it
 		if (!r.is_error) {
 			tutorial.on_tool(name); // the tutorial ticks steps off by the tools Claude used
 		}
 		return r;
 	});
 	behaviors.process(p_delta);
+	update_modes(p_delta);
 	world_tools.process(p_delta);
 	room.process(p_delta);
 	lobby.process(p_delta);
@@ -624,18 +957,25 @@ void Wordspace::_process(double p_delta) {
 	poll_claude();
 	update_turn_status();
 	update_tts();
+	voice_menu.process(p_delta);
 	update_controller_models();
 	graphics.process(p_delta);
+	perf.end_frame();
+	if (wordspace::devlog::dev()) {
+		log_perf();
+	}
 }
 
 void Wordspace::poll_claude() {
 	for (const std::string &line : claude.take_stderr_lines()) {
 		UtilityFunctions::print("[claude stderr] " + to_godot(line));
+		wordspace::devlog::always("claude_stderr", { { "text", wordspace::devlog::clip(line, 2000) } });
 	}
 	for (const std::string &line : claude.take_stdout_lines()) {
 		Variant parsed = JSON::parse_string(to_godot(line));
 		if (parsed.get_type() != Variant::DICTIONARY) {
 			UtilityFunctions::print("[claude] " + to_godot(line));
+			wordspace::devlog::event("claude_output", { { "text", wordspace::devlog::clip(line, 2000) } });
 			continue;
 		}
 		Dictionary ev = parsed;
@@ -644,6 +984,11 @@ void Wordspace::poll_claude() {
 
 		if (type == "system" && String(ev.get("subtype", "")) == "init") {
 			UtilityFunctions::print("[claude] session ", ev.get("session_id", ""), ", MCP servers: ", JSON::stringify(ev.get("mcp_servers", Array())));
+			// Always: which Claude Code and model ran, and whether the MCP server connected.
+			wordspace::devlog::always("claude_init", { { "session_id", to_std(String(ev.get("session_id", ""))) },
+															 { "model", to_std(String(ev.get("model", ""))) },
+															 { "claude_code_version", to_std(String(ev.get("claude_code_version", ""))) },
+															 { "mcp_servers", wordspace::variant_to_json(ev.get("mcp_servers", Array()), 3) } });
 		} else if (type == "assistant") {
 			Dictionary msg = ev.get("message", Dictionary());
 			Array content = msg.get("content", Array());
@@ -652,14 +997,23 @@ void Wordspace::poll_claude() {
 				String btype = block.get("type", "");
 				if (btype == "text") {
 					String text = block.get("text", "");
-					UtilityFunctions::print("[claude] ", text);
+					if (wordspace::devlog::dev()) {
+						UtilityFunctions::print("[claude] ", text);
+						wordspace::devlog::event("claude_reply", { { "text", wordspace::devlog::clip(to_std(text), 4000) },
+																		 { "turn_s", std::round((uptime - turn_started) * 100) / 100 } });
+					}
 					demo_log("reply: " + text.replace("\n", " "));
 					if (demo_mode) {
 						demo_reply_at = uptime;
 					}
 					show_reply(text);
 				} else if (btype == "tool_use") {
-					UtilityFunctions::print("[claude] tool ", block.get("name", ""), " ", JSON::stringify(block.get("input", Dictionary())));
+					if (wordspace::devlog::dev()) {
+						UtilityFunctions::print("[claude] tool ", block.get("name", ""), " ", JSON::stringify(block.get("input", Dictionary())));
+						wordspace::devlog::event("claude_tool_call", { { "name", to_std(String(block.get("name", ""))) },
+																			 { "input", wordspace::devlog::clip_json(wordspace::variant_to_json(block.get("input", Dictionary()), 6), 3000) },
+																			 { "turn_s", std::round((uptime - turn_started) * 100) / 100 } });
+					}
 					demo_log("tool " + String(block.get("name", "")).replace("mcp__wordspace__", ""));
 					turn_tool_calls++;
 					turn_last_tool = String(block.get("name", "")).replace("mcp__wordspace__", "").replace("_", " ");
@@ -669,9 +1023,30 @@ void Wordspace::poll_claude() {
 		} else if (type == "result") {
 			UtilityFunctions::print("[claude] turn done in ", ev.get("duration_ms", 0), " ms, error: ", ev.get("is_error", false));
 			demo_log("turn done");
+			{
+				json d = { { "duration_ms", (int64_t)ev.get("duration_ms", 0) }, { "duration_api_ms", (int64_t)ev.get("duration_api_ms", 0) },
+					{ "num_turns", (int64_t)ev.get("num_turns", 0) }, { "tool_calls", turn_tool_calls }, { "is_error", (bool)ev.get("is_error", false) },
+					{ "subtype", to_std(String(ev.get("subtype", ""))) } };
+				if (ev.has("usage")) {
+					d["usage"] = wordspace::variant_to_json(ev.get("usage", Dictionary()), 2);
+				}
+				if ((bool)ev.get("is_error", false)) {
+					d["result"] = wordspace::devlog::clip(to_std(String(ev.get("result", ""))), 2000);
+					wordspace::devlog::always("claude_turn_error", d);
+				} else {
+					wordspace::devlog::event("claude_turn_done", d);
+				}
+			}
 			clear_ghosts_at = uptime + 1.5;
 			behaviors.end_turn();
 			tutorial.on_turn_done(ev.get("is_error", false));
+			if (lobby_after_turn) {
+				lobby_after_turn = false;
+				std::string err;
+				if (!lobby.choose(wordspace::LobbyChoice::Lobby, String(), err)) {
+					set_status(wordspace::to_godot(err));
+				}
+			}
 			turns_pending = std::max(0, turns_pending - 1);
 			if (ev.get("is_error", false)) {
 				set_status("Something went wrong: " + String(ev.get("result", "")).substr(0, 120));
@@ -727,6 +1102,86 @@ void Wordspace::update_turn_status() {
 	set_status("\"" + turn_request + "\"\n" + line);
 }
 
+void Wordspace::set_play_mode(bool p_play, const String &p_why) {
+	if (behaviors.play_mode == p_play) {
+		return;
+	}
+	behaviors.play_mode = p_play;
+	UtilityFunctions::print("[mode] " + String(p_play ? "play" : "edit") + " (" + p_why + ")");
+	world_tools.log("mode", { { "mode", p_play ? "play" : "edit" }, { "why", wordspace::to_std(p_why) } });
+	String hold = xr_active ? "hold the menu button" : "hold Tab";
+	set_status(p_play ? "PLAY MODE\nThe world has every button. " + hold + " to edit."
+					  : "EDIT MODE\nTalk with B/Y, grab with grip, move with the sticks" + String(xr_active ? ", click the left stick to fly" : "") + ". " + hold + " to play.");
+	if (p_play) {
+		set_fly(false, "play mode");
+	}
+	if (wrist_mode) {
+		wrist_mode->set_text(p_play ? "PLAY" : "EDIT");
+		wrist_mode->set_modulate(p_play ? Color(1.0, 0.7, 0.25) : Color(0.45, 0.85, 1.0));
+	}
+}
+
+void Wordspace::set_reduced_motion(bool p_on) {
+	wordspace::Locomotion::reduced_motion = p_on;
+	Ref<ConfigFile> cfg;
+	cfg.instantiate();
+	cfg->load("user://settings.cfg");
+	cfg->set_value("comfort", "reduced_motion", p_on);
+	cfg->save("user://settings.cfg");
+	UtilityFunctions::print("[comfort] reduced motion " + String(p_on ? "on" : "off"));
+	wordspace::devlog::event("reduced_motion", { { "on", p_on } });
+}
+
+void Wordspace::set_fly(bool p_on, const String &p_why) {
+	if (p_on && (behaviors.play_mode || lobby.active())) {
+		return; // flying is an edit-mode tool
+	}
+	if (locomotion.flying() == p_on) {
+		return;
+	}
+	locomotion.set_fly(p_on);
+	UtilityFunctions::print("[fly] " + String(p_on ? "on" : "off") + " (" + p_why + ")");
+	world_tools.log("fly", { { "on", p_on }, { "why", wordspace::to_std(p_why) } });
+	wordspace::devlog::event("fly", { { "on", p_on }, { "why", wordspace::to_std(p_why) } });
+	if (p_why != "play mode" && p_why != "lobby") {
+		set_status(p_on ? "FLYING (no clip)\nPush the left stick to fly where you look. Click it again to land."
+						: "Landed. Click the left stick to fly again.");
+	}
+	if (wrist_mode && !behaviors.play_mode) {
+		wrist_mode->set_text(p_on ? "EDIT · FLY" : "EDIT");
+	}
+	behaviors.rumble("left", 0.4, 0.08);
+}
+
+void Wordspace::update_modes(double p_delta) {
+	// Hold the menu button (Tab on a PC) for 0.8 s to switch; a short press still goes to the world.
+	for (int h = 0; h < 2; h++) {
+		bool down = behaviors.input_pressed("menu", h == 0 ? "left" : "right");
+		if (!down) {
+			menu_hold[h] = 0.0;
+			menu_fired[h] = false;
+			continue;
+		}
+		menu_hold[h] += p_delta;
+		if (!menu_fired[h] && menu_hold[h] >= 0.8 && !lobby.active()) {
+			menu_fired[h] = true;
+			menu_fired[1 - h] = true; // flatscreen: both "hands" are the same key
+			menu_hold[1 - h] = menu_hold[h];
+			set_play_mode(!behaviors.play_mode, "menu held");
+			behaviors.rumble(h == 0 ? "left" : "right", 0.6, 0.12);
+		}
+	}
+	if (locomotion.flying() && lobby.active()) {
+		set_fly(false, "lobby");
+	}
+	// Edit mode moves the user with the sticks; play mode leaves them to the world (see the movement prefab).
+	if (xr_active && !behaviors.play_mode && !lobby.active()) {
+		locomotion.step(behaviors.input_stick("left"), behaviors.input_stick("right"), p_delta);
+	} else if (locomotion.ghosting() && (behaviors.play_mode || lobby.active())) {
+		locomotion.cancel_ghost();
+	}
+}
+
 void Wordspace::set_status(const String &p_text) {
 	if (status_label) {
 		status_label->set_text(p_text);
@@ -735,7 +1190,14 @@ void Wordspace::set_status(const String &p_text) {
 
 void Wordspace::on_controller_button(const String &p_name, const String &p_hand) {
 	world_tools.on_button(p_name, p_hand, true);
+	if (behaviors.play_mode) {
+		return; // play mode: the world owns every button
+	}
 	room.on_button(p_name, p_hand, true); // the ruler uses the trigger while it is on
+	// Click the left stick to start or stop flying (no clip).
+	if (p_name == "primary_click" && p_hand == "left_hand" && !lobby.active()) {
+		set_fly(!locomotion.flying(), "left stick click");
+	}
 	// Push to talk: hold B or Y on either controller.
 	if (p_name == "by_button") {
 		talk_begin();
@@ -767,6 +1229,10 @@ void Wordspace::_unhandled_input(const Ref<InputEvent> &p_event) {
 		return;
 	}
 	if (key && !key->is_echo() && key->get_keycode() == KEY_SPACE) {
+		if (key->is_pressed() && behaviors.play_mode) {
+			set_status("Play mode: hold Tab to go back to edit mode and talk.");
+			return;
+		}
 		if (key->is_pressed()) {
 			talk_begin();
 		} else {
@@ -788,6 +1254,55 @@ void Wordspace::log_event(const String &p_type, const Dictionary &p_data) {
 }
 
 void Wordspace::send_with_context(const String &p_text, const json &p_pointing, const json &p_hands) {
+	// "voice menu" / "choose a voice" opens the voice menu right away, in the lobby too.
+	if (wordspace::VoiceMenu::is_menu_request(to_std(p_text))) {
+		voice_menu.open();
+		return;
+	}
+	// Foveation on/off by voice, in the lobby too (where Claude is not asked).
+	if (int f = parse_foveation_speech(to_std(p_text)); f >= 0) {
+		using G = wordspace::Graphics;
+		G::Foveation got = graphics.set_foveation(f == 0 ? G::FOVEATION_OFF : f == 2 ? G::FOVEATION_FIXED : G::FOVEATION_EYE, "asked by voice");
+		wordspace::devlog::event("foveation_by_voice", { { "heard", to_std(p_text) }, { "mode", G::foveation_name(got) } });
+		String msg = got == G::FOVEATION_OFF ? String("Foveated rendering is off.") : vformat("Foveated rendering is on (%s).", G::foveation_name(got));
+		set_status(msg);
+		if (voice) {
+			voice->say(to_std(msg));
+		}
+		return;
+	}
+	{
+		String t = p_text.to_lower();
+		if (t.contains("play mode") || t.contains("test mode")) {
+			set_play_mode(true, "asked by voice");
+			return;
+		}
+	}
+	// "reduced motion on/off" in a world (the lobby handles it itself, on its Settings page).
+	if (!lobby.active()) {
+		std::string t = " " + to_std(p_text.to_lower().replace(",", " ").replace(".", " ").replace("!", " ")) + " ";
+		for (const char *name : { "reduced motion", "reduce motion", "reduced movement", "comfort mode", "ghost mode" }) {
+			if (t.find(name) == std::string::npos || p_text.split(" ", false).size() > 7) {
+				continue;
+			}
+			auto has = [&](const char *x) { return t.find(std::string(" ") + x + " ") != std::string::npos; };
+			bool on = has("off") || has("disable") || has("stop") || has("no") ? false : has("on") || has("enable") || has("start") || has("use") ? true : !wordspace::Locomotion::reduced_motion;
+			set_reduced_motion(on);
+			String msg = on ? "Reduced motion is on: the stick moves a ghost of you, and you jump there when you let go." : "Reduced motion is off: the stick moves you smoothly.";
+			set_status(msg);
+			if (voice) {
+				voice->say(to_std(on ? String("Reduced motion is on.") : String("Reduced motion is off.")));
+			}
+			return;
+		}
+	}
+	// "no clip", "fly mode", "stop flying": handled here, not by Claude.
+	if (!lobby.active() && !behaviors.play_mode) {
+		if (int f = wordspace::Locomotion::parse_fly_speech(to_std(p_text)); f >= 0) {
+			set_fly(f == 2 ? !locomotion.flying() : f == 1, "asked by voice");
+			return;
+		}
+	}
 	// "continue", "new world", ... in the lobby, and "lobby" / "main menu" in a world, are handled here, not by Claude.
 	if (lobby.handle_speech(p_text)) {
 		return;
@@ -810,6 +1325,10 @@ void Wordspace::send_with_context(const String &p_text, const json &p_pointing, 
 	}
 	if (tutorial.active()) {
 		context["tutorial"] = tutorial.context();
+	}
+	std::string notes = world_tools.take_unseen_notes();
+	if (!notes.empty()) {
+		context["world_notes"] = notes; // your notes on the world that was just loaded (world_notes tool)
 	}
 	json behavior_events = behaviors.take_unseen_events();
 	if (!behavior_events.empty()) {
@@ -845,7 +1364,13 @@ void Wordspace::send_with_context(const String &p_text, const json &p_pointing, 
 
 void Wordspace::dispatch_turn(const String &p_spoken, const std::string &p_message) {
 	behaviors.begin_turn(p_spoken);
-	UtilityFunctions::print("[wordspace] -> claude: ", to_godot(p_message));
+	if (wordspace::devlog::dev()) {
+		UtilityFunctions::print("[wordspace] -> claude: ", to_godot(p_message));
+		size_t ctx = p_message.find("\n\n<context>");
+		wordspace::devlog::event("claude_request", { { "spoken", to_std(p_spoken) },
+														  { "context", wordspace::devlog::clip(ctx == std::string::npos ? std::string() : p_message.substr(ctx + 2), 6000) },
+														  { "queued_while_busy", turns_pending > 0 } });
+	}
 	if (!claude.send_user_text(p_message)) {
 		set_status("Claude Code is not running");
 		return;
@@ -889,10 +1414,22 @@ void Wordspace::setup_tts(const PackedStringArray &p_args) {
 	String home = OS::get_singleton()->get_environment("HOME");
 	voice_dir = home + "/.local/share/wordspace-piper";
 	String good_name = "en_US-ryan-high", perf_name = "en_US-libritts_r-medium";
+	{
+		// The choice from the voice menu, if any (flags below still win).
+		Ref<ConfigFile> cfg;
+		cfg.instantiate();
+		if (cfg->load("user://settings.cfg") == OK) {
+			good_name = cfg->get_value("voice", "good", good_name);
+			perf_name = cfg->get_value("voice", "performance", perf_name);
+			voice_pace = cfg->get_value("voice", "length_scale", voice_pace);
+		}
+	}
 	String quality;
+	bool mute = false;
 	for (const String &a : p_args) {
 		if (a == "--mute") {
-			return;
+			mute = true;
+			muted = true; // still resolve the voices, so the voice menu shows their roles
 		} else if (a.begins_with("--piper=")) {
 			piper_program = a.substr(8);
 		} else if (a.begins_with("--voice=")) {
@@ -909,6 +1446,9 @@ void Wordspace::setup_tts(const PackedStringArray &p_args) {
 	}
 	good_model = voice_path(good_name);
 	perf_model = voice_path(perf_name);
+	if (mute) {
+		return;
+	}
 	bool good = quality.is_empty() ? graphics.is_forward_plus() : quality == "good";
 	set_voice_quality(good);
 }
@@ -935,6 +1475,7 @@ bool Wordspace::set_voice_quality(bool p_good) {
 	std::string error;
 	for (const auto &t : tries) {
 		auto v = std::make_unique<wordspace::PiperVoice>();
+		v->length_scale = voice_pace;
 		if (v->start(to_std(piper_program), to_std(t.first), error)) {
 			return use_voice(std::move(v), t.second);
 		}
@@ -974,13 +1515,80 @@ json Wordspace::list_voices() const {
 	for (const String &f : files) {
 		if (f.ends_with(".onnx")) {
 			String full = voice_dir + String("/") + f;
-			out.push_back(json{ { "voice", to_std(f.get_basename()) }, { "current", full == (voice_is_good ? good_model : perf_model) } });
+			json v = { { "voice", to_std(f.get_basename()) }, { "current", full == (voice_is_good ? good_model : perf_model) } };
+			String about = wordspace::VoiceMenu::describe(f.get_basename());
+			if (!about.is_empty()) {
+				v["sounds_like"] = to_std(about);
+			}
+			out.push_back(v);
 		}
 	}
 	return out;
 }
 
+bool Wordspace::choose_voice(const String &p_model) {
+	good_model = p_model;
+	perf_model = p_model;
+	save_voice_settings();
+	bool ok = (!voice && muted) || set_voice_quality(voice_is_good); // --mute: remember it, stay silent
+	lobby.refresh(); // the Settings page's Voice card names the voice
+	return ok;
+}
+
+void Wordspace::preview_voice(const String &p_model) {
+	if (voice) {
+		voice->interrupt(); // don't talk over the sample
+	}
+	if (preview) {
+		preview->stop();
+	}
+	auto v = std::make_unique<wordspace::PiperVoice>();
+	std::string error;
+	v->length_scale = voice_pace;
+	if (!v->start(to_std(piper_program), to_std(p_model), error)) {
+		set_status("Can't play that voice: " + to_godot(error));
+		return;
+	}
+	if (!preview_player) {
+		preview_player = memnew(AudioStreamPlayer);
+		preview_player->set_name("VoicePreview");
+		add_child(preview_player);
+	}
+	Ref<AudioStreamGenerator> gen;
+	gen.instantiate();
+	gen->set_mix_rate(v->sample_rate());
+	gen->set_buffer_length(0.5);
+	preview_player->stop();
+	preview_player->set_stream(gen);
+	preview_player->play();
+	preview_playback = preview_player->get_stream_playback();
+	v->say("Hi! I put a blue sofa where you pointed. Want a lamp next to it?");
+	preview = std::move(v);
+}
+
+void Wordspace::save_voice_settings() {
+	Ref<ConfigFile> cfg;
+	cfg.instantiate();
+	cfg->load("user://settings.cfg");
+	cfg->set_value("voice", "good", good_model.get_file().get_basename());
+	cfg->set_value("voice", "performance", perf_model.get_file().get_basename());
+	cfg->save("user://settings.cfg");
+}
+
 void Wordspace::update_tts() {
+	if (preview && preview_playback.is_valid()) {
+		int space = preview_playback->get_frames_available();
+		size_t n = space > 0 ? preview->take(voice_buf, (size_t)space) : 0;
+		if (n > 0) {
+			PackedVector2Array frames;
+			frames.resize((int64_t)n);
+			Vector2 *w = frames.ptrw();
+			for (size_t i = 0; i < n; i++) {
+				w[i] = Vector2(voice_buf[i], voice_buf[i]);
+			}
+			preview_playback->push_buffer(frames);
+		}
+	}
 	if (voice_playback.is_null()) {
 		return;
 	}
@@ -1067,26 +1675,50 @@ json Wordspace::tool_definitions() const {
 			{ { "name", "set_graphics_quality" },
 					{ "description", "Set the rendering quality. 'max' (on a PC): global illumination, reflections, volumetric fog, soft 8k shadows, MSAA 4x. "
 									 "'balanced': ambient occlusion, glow, soft shadows. 'performance': the lightest. Use when the user asks for "
-									 "e.g. \"max graphics\" or \"performance mode\", or when get_performance shows the frame rate below target." },
+									 "e.g. \"max graphics\" or \"performance mode\", or when get_performance shows the frame rate below target. "
+									 "Optional foveation (headset only, 'eye' by default): 'eye' renders where the user looks at full detail "
+									 "and the periphery lighter (falls back to 'fixed' without eye tracking), 'fixed' keeps a wide sharp centre, "
+									 "'off' renders everything at full detail. Turn it off at once if the user says the view looks warped, wobbly or dizzying, or the edges look blurry." },
 					{ "inputSchema", { { "type", "object" },
-											 { "properties", { { "level", { { "type", "string" }, { "enum", { "max", "balanced", "performance" } } } } } },
-											 { "required", json::array({ "level" }) } } } },
+											 { "properties", { { "level", { { "type", "string" }, { "enum", { "max", "balanced", "performance" } } } },
+													 { "foveation", { { "type", "string" }, { "enum", { "eye", "fixed", "off" } } } } } } } } },
 			{ { "name", "set_voice_quality" },
 					{ "description", "Switch between the 'good' voice (a high-quality voice) and the 'performance' voice (lighter), "
 									 "e.g. when the user says \"good voice\" or \"performance voice\"." },
 					{ "inputSchema", { { "type", "object" },
 											 { "properties", { { "quality", { { "type", "string" }, { "enum", { "good", "performance" } } } } } },
 											 { "required", json::array({ "quality" }) } } } },
+			{ { "name", "set_mode" },
+					{ "description", "Switch the user between edit mode (building: talking, grabbing, moving with the sticks) and play mode "
+									 "(trying the world: every controller button goes to behaviors; no talking until they hold the menu "
+									 "button for a second to come back). Switch to play when the user wants to try or play what you built." },
+					{ "inputSchema", { { "type", "object" }, { "properties", { { "mode", { { "type", "string" }, { "enum", json::array({ "edit", "play" }) } } } } }, { "required", json::array({ "mode" }) } } } },
+			{ { "name", "set_fly_mode" },
+					{ "description", "Turn no-clip flying on or off for the user (edit mode only). While flying, the left stick moves them "
+									 "where their head looks, up and down included, straight through anything. Turning it off lands them "
+									 "at the height they took off from. They can also click the left stick, or say \"no clip\" / \"stop flying\"." },
+					{ "inputSchema", { { "type", "object" }, { "properties", { { "on", { { "type", "boolean" } } } } }, { "required", json::array({ "on" }) } } } },
+			{ { "name", "go_to_lobby" },
+					{ "description", "Take the user back to the lobby (the start screen) once this turn ends. The world is saved first." },
+					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
+			{ { "name", "move_user" },
+					{ "description", "Teleport the user: put their feet at position (metres, Y up), optionally turned to look at face_toward. "
+									 "Use it for \"take me there\" (the pointing hit point) or \"bring me to the table\"." },
+					{ "inputSchema", { { "type", "object" }, { "properties", { { "position", { { "type", "array" }, { "items", { { "type", "number" } } } } }, { "face_toward", { { "type", "array" }, { "items", { { "type", "number" } } } } } } }, { "required", json::array({ "position" }) } } } },
+			{ { "name", "open_voice_menu" },
+					{ "description", "Show the voice menu in front of the user, where they can hear every installed voice and pick the one you speak with." },
+					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
 			{ { "name", "list_voices" },
 					{ "description", "List the installed voices. set_voice makes one the voice for the current quality (good or performance)." },
 					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
 			{ { "name", "set_voice" },
-					{ "description", "Change the voice your replies are spoken in, e.g. when the user says \"change your voice\" or names one. Use list_voices first." },
+					{ "description", "Change the voice your replies are spoken in (it replaces the voice for every quality and is remembered), e.g. when the user names one or asks for e.g. a British woman. Use list_voices first. If the user just finds your voice annoying, open_voice_menu so they can listen and pick." },
 					{ "inputSchema", { { "type", "object" },
 											 { "properties", { { "voice", { { "type", "string" }, { "description", "Voice name from list_voices, e.g. en_US-ryan-high." } } } } },
 											 { "required", json::array({ "voice" }) } } } },
 			{ { "name", "get_performance" },
-					{ "description", "Frame rate, target refresh rate, renderer, GPU and the current graphics quality." },
+					{ "description", "Quick look: frame rate, target refresh rate, renderer, GPU, graphics quality and the last 5 s of frame times. "
+									 "For lag, use profile_performance." },
 					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
 			{ { "name", "get_user_pose" },
 					{ "description", "Where the user's head and hands are right now." },
@@ -1099,6 +1731,9 @@ json Wordspace::tool_definitions() const {
 		tools.push_back(d);
 	}
 	for (const json &d : wordspace::RoomTools::definitions()) {
+		tools.push_back(d);
+	}
+	for (const json &d : wordspace::PerfMonitor::definitions()) {
 		tools.push_back(d);
 	}
 	return tools;
@@ -1196,8 +1831,20 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 		return { out, false };
 	}
 	if (p_name == "set_graphics_quality") {
+		std::string level = p_args.value("level", std::string());
+		std::string fov = p_args.value("foveation", std::string());
+		wordspace::Graphics::Foveation f;
+		if (!fov.empty()) {
+			if (!wordspace::Graphics::parse_foveation(fov, f)) {
+				return { "foveation must be eye, fixed or off", true };
+			}
+			graphics.set_foveation(f, "set_graphics_quality");
+		}
+		if (level.empty() && !fov.empty()) {
+			return { graphics.status(), false };
+		}
 		wordspace::Graphics::Level l;
-		if (!wordspace::Graphics::parse(p_args.value("level", std::string()), l)) {
+		if (!wordspace::Graphics::parse(level, l)) {
 			return { "level must be max, balanced or performance", true };
 		}
 		graphics.apply(l, "set_graphics_quality");
@@ -1208,6 +1855,54 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 			set_voice_quality(true);
 		}
 		return { graphics.status(), false };
+	}
+	if (p_name == "set_mode") {
+		std::string m = p_args.value("mode", std::string());
+		if (m != "edit" && m != "play") {
+			return { { { "error", "mode is \"edit\" or \"play\"" } }, true };
+		}
+		set_play_mode(m == "play", "set_mode");
+		return { { { "mode", m }, { "note", m == "play" ? "The user can't talk to you until they hold the menu button to come back to edit mode." : "" } }, false };
+	}
+	if (p_name == "set_fly_mode") {
+		if (!p_args.contains("on") || !p_args["on"].is_boolean()) {
+			return { { { "error", "on is true or false" } }, true };
+		}
+		bool on = p_args["on"].get<bool>();
+		if (on && behaviors.play_mode) {
+			return { { { "error", "flying is for edit mode; switch to edit mode first" } }, true };
+		}
+		set_fly(on, "set_fly_mode");
+		return { { { "flying", locomotion.flying() } }, false };
+	}
+	if (p_name == "go_to_lobby") {
+		lobby_after_turn = true;
+		return { { { "ok", true }, { "note", "Leaving for the lobby when this turn ends; the world is saved." } }, false };
+	}
+	if (p_name == "move_user") {
+		auto vec = [](const json &a, Vector3 &r) {
+			if (!a.is_array() || a.size() != 3) return false;
+			r = Vector3(a[0].get<double>(), a[1].get<double>(), a[2].get<double>());
+			return true;
+		};
+		Vector3 pos, face;
+		if (!p_args.contains("position") || !vec(p_args["position"], pos)) {
+			return { { { "error", "position is [x, y, z]" } }, true };
+		}
+		bool has_face = p_args.contains("face_toward") && vec(p_args["face_toward"], face);
+		if (xr_active) {
+			wordspace::Locomotion::teleport(pos, has_face ? &face : nullptr);
+		} else {
+			camera->set_global_position(pos + Vector3(0, 1.6, 0));
+			if (has_face && (face - pos).length() > 0.01) {
+				camera->look_at(Vector3(face.x, pos.y + 1.6, face.z), Vector3(0, 1, 0));
+			}
+		}
+		return { { { "feet", vec_json(pos) } }, false };
+	}
+	if (p_name == "open_voice_menu") {
+		voice_menu.open();
+		return { { { "opened", true } }, false };
 	}
 	if (p_name == "list_voices") {
 		return { { { "voices", list_voices() }, { "folder", to_std(voice_dir) } }, false };
@@ -1221,10 +1916,8 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 		if (!FileAccess::file_exists(path)) {
 			return { { { "error", "no such voice" }, { "voices", list_voices() } }, true };
 		}
-		// The voice becomes the one for the current quality.
-		(voice_is_good ? good_model : perf_model) = path;
-		bool ok = set_voice_quality(voice_is_good);
-		if (!ok) {
+		// The voice replaces both roles, so a quality switch never brings the old one back.
+		if (!choose_voice(path)) {
 			return { { { "error", "could not use that voice" }, { "voices", list_voices() } }, true };
 		}
 		return { { { "voice", v }, { "quality", voice_is_good ? "good" : "performance" } }, false };
@@ -1239,7 +1932,9 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 		return { r, false };
 	}
 	if (p_name == "get_performance") {
-		return { graphics.status(), false };
+		json r = graphics.status();
+		r["last_5_seconds"] = perf.summary(5.0);
+		return { r, false };
 	}
 	if (p_name == "get_user_pose") {
 		auto pose = [](Node3D *n) {
@@ -1251,11 +1946,82 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 	if (wordspace::WorldTools::handles(p_name)) {
 		return world_tools.call(p_name, p_args);
 	}
+	if (wordspace::PerfMonitor::handles(p_name)) {
+		return perf.call(p_name, p_args);
+	}
 	if (test_tools && p_name == "test_lobby") {
 		return lobby.test_tool(p_args);
 	}
+	if (test_tools && p_name == "test_voice_menu") {
+		// The voice menu without a headset: optional "press" (a card id), then its state.
+		if (p_args.contains("press")) {
+			voice_menu.activate(to_godot(p_args["press"].get<std::string>()));
+		}
+		json cards = json::array();
+		for (const auto &c : voice_menu.card_list().cards) {
+			cards.push_back({ { "id", to_std(c->id) }, { "title", to_std(c->title->get_text()) },
+					{ "subtitle", to_std(c->subtitle->get_text()) }, { "enabled", c->enabled } });
+		}
+		return { { { "open", voice_menu.is_open() }, { "cards", cards }, { "good", to_std(good_model.get_file()) },
+						 { "performance", to_std(perf_model.get_file()) } },
+			false };
+	}
 	if (test_tools && p_name == "test_tutorial") {
 		return tutorial.test_tool(p_args);
+	}
+	if (test_tools && p_name == "test_look") {
+		// Flatscreen tests: put the head (the crosshair) at position, looking at target.
+		auto v = [](const json &j, Vector3 d) {
+			return j.is_array() && j.size() == 3 ? Vector3(j[0].get<double>(), j[1].get<double>(), j[2].get<double>()) : d;
+		};
+		Vector3 pos = v(p_args.value("position", json()), camera->get_global_position());
+		Vector3 target = v(p_args.value("target", json()), pos + Vector3(0, 0, -1));
+		camera->look_at_from_position(pos, target, Vector3(0, 1, 0));
+		return { { { "position", vec_json(camera->get_global_position()) }, { "forward", vec_json(-camera->get_global_basis().get_column(2)) } }, false };
+	}
+	if (test_tools && p_name == "test_fly") {
+		// Drives fly mode without a headset: optional "say" (a spoken command), "fly" (bool),
+		// then "move" [x, y] on the left stick for "seconds" (60 steps a second).
+		json out = json::object();
+		if (p_args.contains("say")) {
+			std::string said = p_args["say"].get<std::string>();
+			out["parsed"] = wordspace::Locomotion::parse_fly_speech(said);
+			send_with_context(String::utf8(said.c_str()), json::array());
+		}
+		if (p_args.contains("reduced")) {
+			set_reduced_motion(p_args["reduced"].get<bool>());
+		}
+		if (p_args.contains("fly")) {
+			set_fly(p_args["fly"].get<bool>(), "test_fly");
+		}
+		if (p_args.contains("arc_from")) {
+			// The teleport prefab's arc from a point and direction: where it lands.
+			auto v3 = [](const json &j) { return Vector3(j[0].get<double>(), j[1].get<double>(), j[2].get<double>()); };
+			std::vector<Vector3> pts;
+			Vector3 land;
+			bool ok = wordspace::Locomotion::teleport_arc(get_world_3d().ptr(), v3(p_args["arc_from"]), v3(p_args["arc_dir"]), pts, land);
+			out["arc_ok"] = ok;
+			out["arc_land"] = vec_json(land);
+			out["arc_points"] = (int)pts.size();
+		}
+		if (p_args.contains("move")) {
+			const json &m = p_args["move"];
+			Vector2 mv(m[0].get<double>(), m[1].get<double>());
+			int steps = (int)std::lround(p_args.value("seconds", 1.0) * 60.0);
+			for (int i = 0; i < steps; i++) {
+				locomotion.step(mv, Vector2(), 1.0 / 60.0);
+			}
+			out["ghosting"] = locomotion.ghosting();
+			out["ghost_offset"] = vec_json(locomotion.ghost_offset());
+			if (p_args.value("release", false)) {
+				locomotion.step(Vector2(), Vector2(), 1.0 / 60.0); // let go of the stick
+			}
+		}
+		out["reduced_motion"] = wordspace::Locomotion::reduced_motion;
+		out["flying"] = locomotion.flying();
+		out["origin"] = vec_json(origin->get_global_position());
+		out["head"] = vec_json(camera->get_global_position());
+		return { out, false };
 	}
 	return { "unknown tool: " + p_name, true };
 }

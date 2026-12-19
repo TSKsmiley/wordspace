@@ -149,7 +149,8 @@ Transcript SpeechRecognizer::run(int request_id, const std::vector<float> &pcm, 
 	// Bias recognition towards the short spoken commands this app gets, so
 	// "there" is not heard as "air".
 	std::string prompt = "Put a cube there. Move this here. Make that one red. Put these over there. "
-						 "A sofa, a rug, a lamp, a coffee table and a TV.";
+						 "A sofa, a rug, a lamp, a coffee table and a TV. Continue. New world. Worlds. Tutorial. "
+						 "Turn foveated rendering off. Disable foveation.";
 	{
 		std::lock_guard<std::mutex> lock(mutex);
 		if (!vocabulary.empty()) {
@@ -242,6 +243,23 @@ void remove_repeats(std::vector<Word> &words) {
 					changed = true;
 					break;
 				}
+			}
+		}
+	}
+	// It also repeats the start of a sentence at the very end, cut off where the user let go:
+	// "give me a car. Give me a". Drop a trailing run of 3 or more words that copies an earlier
+	// run ending at most 3 words before it.
+	const int n = (int)words.size();
+	for (int m = n / 2; m >= 3; m--) {
+		const int tail = n - m;
+		for (int s = std::max(0, tail - m - 3); s + m <= tail; s++) {
+			bool same = true;
+			for (int k = 0; k < m && same; k++) {
+				same = norm_word(words[s + k].text) == norm_word(words[tail + k].text);
+			}
+			if (same) {
+				words.erase(words.begin() + tail, words.end());
+				return;
 			}
 		}
 	}

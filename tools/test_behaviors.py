@@ -307,12 +307,38 @@ func _tick(delta):
     notes = [e["text"] for e in events("note")]
     check(notes.count(f"clicked {aimed['id']} pressed=true") == 1 and not any(aside["id"] in n for n in notes),
           "clicked() fires once, only on the object pointed at", notes)
+    # Edit mode: the grip belongs to the builder (grab), so behaviors don't see it.
+    tool("get_errors", clear=True)
     tool("test_input", button="grip", hand="left", down=True)
     time.sleep(0.3)
     tool("test_input", button="grip", hand="left", down=False)
+    time.sleep(0.2)
+    check(not any(n.startswith("aim ") for n in (e["text"] for e in events("note"))),
+          "edit mode keeps the grip from behaviors", events("note"))
+    r, err = tool("set_mode", mode="play")
+    check(not err and r["mode"] == "play", "set_mode play", r)
+    tool("test_input", button="grip", hand="left", down=True)
+    time.sleep(0.3)
+    tool("test_input", button="grip", hand="left", down=False)
+    time.sleep(0.2)
     notes = [e["text"] for e in events("note")]
     check(f"aim {aimed['id']} pointing=true" in notes and f"aim {aimed['id']} pointing=false" in notes,
-          "aim_hit() names the object; is_pointing_at() is true only for it", notes)
+          "play mode: aim_hit() names the object; is_pointing_at() is true only for it", notes)
+    tool("set_mode", mode="edit")
+    tool("test_input", button="grip", hand="left")  # release the override
+    # Holding the menu button (Tab) for a second switches modes; a short press doesn't.
+    tool("test_input", button="menu", hand="right", down=True)
+    time.sleep(0.3)
+    tool("test_input", button="menu", hand="right", down=False)
+    time.sleep(0.2)
+    tool("test_input", button="menu", hand="right", down=True)
+    time.sleep(1.2)
+    tool("test_input", button="menu", hand="right", down=False)
+    time.sleep(0.2)
+    tool("test_input", button="menu", hand="right")
+    modes = [e["data"]["mode"] if "data" in e else e.get("mode") for e in tool("get_events", types=["mode"])[0]["events"]]
+    check(modes[-2:] == ["edit", "play"] and modes.count("play") == 2, "holding menu switches to play, a short press doesn't", modes)
+    tool("set_mode", mode="edit")
     write("behaviors/badbutton.gd", 'extends Behavior\nfunc _tick(delta):\n\tis_pressed("trigerr")\n')
     tool("attach_behavior", object_id=aimed["id"], script="behaviors/badbutton.gd")
     time.sleep(0.3)
@@ -324,7 +350,7 @@ func _tick(delta):
     # --- prefabs ---------------------------------------------------------------
     lp, _ = tool("list_prefabs")
     names = [p["name"] for p in lp["built_in"]]
-    check(all(n in names for n in ["push_button", "toggle_switch", "slider", "lever", "tv", "power_button"]), "list_prefabs lists the built-ins", names)
+    check(all(n in names for n in ["push_button", "toggle_switch", "slider", "lever", "tv", "power_button", "movement"]), "list_prefabs lists the built-ins", names)
     hub, _ = tool("spawn_cube", position=[3, 0.15, -3], color="gray")
     WALL = dict(position=[0, 1.6, -1.5], normal=[0, 0, 1])  # faces the camera, under the crosshair
 
@@ -409,6 +435,86 @@ func _tick(delta):
     check(os.path.exists(os.path.join(behaviors_dir, "spin.gd")), "spin.gd written back")
     objs = [o for o in tool("list_objects")[0] if o["id"] == ins["id"]]
     check(objs and objs[0]["type"] == "PrefabTV", "the saved TV is a working PrefabTV again", objs)
+
+    # --- grabbing objects by hand (grip) -------------------------------------
+    tool("test_look", position=[0, 1.6, 0], target=[0, 1.6, -3])
+    tool("test_begin_turn", label="a cube to grab")
+    g, err = tool("spawn_cube", position=[0, 1.6, -3], color="orange")
+    tool("test_end_turn")
+    gid = g["id"]
+    # grabbing is opt-in: an unmarked object stays put
+    tool("test_input", button="grip", hand="right", down=True)
+    time.sleep(0.3)
+    tool("test_look", position=[0, 1.6, 0], target=[2, 1.6, -3])
+    time.sleep(0.4)
+    tool("test_input", button="grip", hand="right", down=False)
+    time.sleep(0.2)
+    check(abs(obj(gid)["position"][0]) < 0.01, "an object not marked grabbable can't be grabbed", obj(gid))
+    ev, _ = tool("get_events", types=["grab"])
+    check(not any(e.get("object") == gid for e in ev["events"]), "no grab event for an unmarked object", ev)
+    tool("test_look", position=[0, 1.6, 0], target=[0, 1.6, -3])
+    r, err = tool("set_properties", path=gid, properties={"metadata/grabbable": True})
+    check(not err, "mark the cube grabbable", r)
+    tool("test_input", button="grip", hand="right", down=True)
+    time.sleep(0.3)
+    tool("test_look", position=[0, 1.6, 0], target=[2, 1.6, -3])
+    check(wait_for(lambda: obj(gid)["position"][0] > 1.5), "a grabbed cube follows the pointer", obj(gid))
+    tool("test_input", button="grip", hand="right", down=False)
+    time.sleep(0.3)
+    moved = obj(gid)["position"]
+    tool("test_look", position=[0, 1.6, 0], target=[0, 1.6, -3])
+    time.sleep(0.3)
+    check(obj(gid)["position"] == moved, "released cube stays where it was let go", obj(gid))
+    ev, _ = tool("get_events", types=["grab", "release"])
+    kinds = [(e["type"], e.get("object"), e.get("how")) for e in ev["events"]]
+    check(("grab", gid, "pointing") in kinds and any(k[0] == "release" and k[1] == gid for k in kinds),
+          "grab and release are in the event log", ev)
+    tool("test_begin_turn", label="undo the move")
+    u, err = tool("undo")
+    tool("test_end_turn")
+    check(not err and abs(obj(gid)["position"][0]) < 0.01, "undo puts a hand-moved object back", [u, obj(gid)])
+    # grabbable objects can be picked up in play mode too
+    tool("set_mode", mode="play")
+    tool("test_input", button="grip", hand="right", down=True)
+    time.sleep(0.3)
+    tool("test_look", position=[0, 1.6, 0], target=[2, 1.6, -3])
+    check(wait_for(lambda: obj(gid)["position"][0] > 1.5), "a grabbable cube can be grabbed in play mode", obj(gid))
+    tool("test_input", button="grip", hand="right", down=False)
+    time.sleep(0.2)
+    tool("set_mode", mode="edit")
+    tool("test_look", position=[0, 1.6, 0], target=[0, 1.6, -3])
+    tool("set_properties", path=gid, properties={"position": [0, 1.6, -3]})
+    time.sleep(0.2)
+    tool("set_properties", path=gid, properties={"metadata/grabbable": False})
+    tool("test_input", button="grip", hand="right", down=True)
+    time.sleep(0.3)
+    tool("test_look", position=[0, 1.6, 0], target=[2, 1.6, -3])
+    time.sleep(0.3)
+    tool("test_input", button="grip", hand="right", down=False)
+    check(abs(obj(gid)["position"][0]) < 0.01, "grabbable = false pins an object", obj(gid))
+    tool("test_look", position=[0, 1.6, 0], target=[0, 1.6, -3])
+    tool("delete_object", id=gid)
+
+    # a loose physics piece inside an object is grabbed on its own
+    box = lambda n, x: {"type": "RigidBody3D", "name": n, "position": [x, 0, 0], "properties": {"freeze": True},
+                        "children": [{"type": "MeshInstance3D", "properties": {"mesh": {"type": "BoxMesh", "size": [0.3, 0.3, 0.3]}}, "collision": "convex"}]}
+    tool("test_begin_turn", label="a tower")
+    t, err = tool("create_node", node={"type": "Node3D", "name": "tower", "position": [0, 1.6, -3], "properties": {"metadata/grabbable": True},
+                                       "children": [box("b1", 0), box("b2", 0.6)]})
+    tool("test_end_turn")
+    check(not err, "built a two-piece tower", t)
+    tool("test_input", button="grip", hand="right", down=True)
+    time.sleep(0.3)
+    tool("test_look", position=[0, 1.6, 0], target=[0, 2.6, -3])
+    time.sleep(0.4)
+    tool("test_input", button="grip", hand="right", down=False)
+    time.sleep(0.2)
+    gp = lambda path: tool("inspect", path=path)[0]["global_transform"]["origin"]
+    b1, b2, top = gp("tower/b1"), gp("tower/b2"), gp("tower")
+    check(b1[1] > 2.1 and abs(b2[1] - 1.6) < 0.01 and abs(top[1] - 1.6) < 0.01,
+          "grip takes the piece pointed at, not the whole tower", [b1, b2, top])
+    tool("test_input", button="grip", hand="right")
+    tool("test_look", position=[0, 1.6, 0], target=[0, 1.6, -3])
 
     # system prompt carries the API; CLAUDE.md no longer imports it
     check("@.wordspace/behavior_api.md" not in read("CLAUDE.md"), "CLAUDE.md no longer imports the API doc")

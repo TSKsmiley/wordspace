@@ -10,6 +10,11 @@
 // Claude (BehaviorHost::api_doc()).
 #pragma once
 
+#include <atomic>
+#include <vector>
+
+#include <godot_cpp/classes/ref_counted.hpp>
+
 #include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/variant/dictionary.hpp>
@@ -17,12 +22,32 @@
 
 namespace godot {
 
+// One run_in_background() call: work runs on a WorkerThreadPool thread, the result goes
+// to done on the main thread (BehaviorHost::process).
+class BehaviorTask : public RefCounted {
+	GDCLASS(BehaviorTask, RefCounted)
+
+public:
+	Callable work;
+	Callable done;
+	Variant result;
+	int64_t pool_id = -1;
+	int64_t id = 0;
+	std::atomic<bool> finished{ false };
+	double usec = 0.0; // time the work took (written by the worker before finished)
+	void run();
+
+protected:
+	static void _bind_methods() {}
+};
+
 class Behavior : public Node3D {
 	GDCLASS(Behavior, Node3D)
 
 public:
 	void _enter_tree() override;
 	void _exit_tree() override;
+	void _notification(int p_what);
 
 	// Persistent state (storage properties, so Node::duplicate keeps them for undo).
 	void set_behavior_id(const String &p_id) { behavior_id = p_id; }
@@ -38,6 +63,10 @@ public:
 	Node3D *get_target() const;
 	double get_elapsed() const { return elapsed; }
 	MeshInstance3D *spawn_shape(const String &p_shape, const Vector3 &p_size, const Color &p_color);
+	// Background work: work() runs on a worker thread, done(result) later on the main thread.
+	int64_t run_in_background(const Callable &p_work, const Callable &p_done);
+	bool background_busy() const { return !tasks.empty(); }
+	bool background_cancelled() const { return bg_cancelled.load(); }
 	Signal after(double p_seconds);
 	Transform3D user_head() const;
 	Transform3D user_hand(const String &p_side) const;
@@ -66,6 +95,44 @@ public:
 	int slow_frames = 0; // consecutive ticks over budget
 	int tick_count = 0;
 	int tick_method_state = -1; // -1 unknown, 0 none, 1 has _tick
+	// Tick times per second of uptime, for profile_performance (perf_monitor.h): the last
+	// PERF_SECONDS seconds, indexed by second % PERF_SECONDS.
+	static constexpr int PERF_SECONDS = 32;
+	struct PerfBucket {
+		int64_t sec = -1;
+		double sum_usec = 0.0;
+		double max_usec = 0.0;
+		int ticks = 0;
+		double bg_usec = 0.0; // background work finished in this second (worker threads)
+		int bg_tasks = 0;
+	};
+	PerfBucket perf_buckets[PERF_SECONDS];
+	void record_tick(double p_uptime, double p_usec) {
+		int64_t sec = (int64_t)p_uptime;
+		PerfBucket &b = perf_buckets[sec % PERF_SECONDS];
+		if (b.sec != sec) {
+			b = PerfBucket();
+			b.sec = sec;
+		}
+		b.sum_usec += p_usec;
+		b.max_usec = p_usec > b.max_usec ? p_usec : b.max_usec;
+		b.ticks++;
+	}
+	PerfBucket &bucket(double p_uptime) {
+		int64_t sec = (int64_t)p_uptime;
+		PerfBucket &b = perf_buckets[sec % PERF_SECONDS];
+		if (b.sec != sec) {
+			b = PerfBucket();
+			b.sec = sec;
+		}
+		return b;
+	}
+	// Background tasks in flight (main thread only); waited for before the behavior is freed.
+	static constexpr int MAX_BACKGROUND_TASKS = 4;
+	std::vector<Ref<BehaviorTask>> tasks;
+	std::atomic<bool> bg_cancelled{ false };
+	int64_t task_counter = 0;
+	void wait_for_tasks();
 
 protected:
 	static void _bind_methods();

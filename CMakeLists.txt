@@ -57,6 +57,8 @@ add_library(wordspace SHARED
     src/claude_session.cpp
     src/speech.cpp
     src/tts.cpp
+    src/voice_menu.cpp
+    src/locomotion.cpp
     src/graphics.cpp
     src/voice.cpp
     src/behavior.cpp
@@ -68,12 +70,37 @@ add_library(wordspace SHARED
     src/world_tools.cpp
     src/world_tools_models.cpp
     src/world_save.cpp
+    src/world_environment.cpp
+    src/world_grab.cpp
+    src/world_physics.cpp
     src/model_import.cpp
     src/room_tools.cpp
     src/lobby.cpp
-    src/tutorial.cpp)
+    src/tutorial.cpp
+    src/perf_monitor.cpp
+    src/devlog.cpp
+    src/devlog_godot.cpp
+    src/version.cpp)
+
+# Version (see cmake/version.cmake): regenerated at every build from VERSION + git, so a build always
+# carries the commit it was made from. Also writes <build dir>/VERSION for the install folder.
+set(WORDSPACE_VERSION_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/version_info.h")
+add_custom_target(wordspace_version
+    COMMAND ${CMAKE_COMMAND} -DSRC=${CMAKE_CURRENT_SOURCE_DIR} -DOUT_HEADER=${WORDSPACE_VERSION_HEADER}
+        -DOUT_FILE=${CMAKE_CURRENT_BINARY_DIR}/VERSION -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.cmake
+    BYPRODUCTS ${WORDSPACE_VERSION_HEADER} ${CMAKE_CURRENT_BINARY_DIR}/VERSION
+    COMMENT "Wordspace version"
+    VERBATIM)
+add_dependencies(wordspace wordspace_version)
+target_include_directories(wordspace PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 
 target_link_libraries(wordspace PRIVATE godot-cpp httplib::httplib nlohmann_json::nlohmann_json whisper)
+
+# godot-cpp links libstdc++ statically. Keep those symbols private: exported, they replace the system
+# libstdc++ for other libraries in the process, and SteamVR's vrclient.so crashed in xrCreateInstance.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    target_link_options(wordspace PRIVATE "-Wl,--exclude-libs,ALL")
+endif()
 
 target_compile_definitions(wordspace PRIVATE WORDSPACE_GPU_SPEECH=$<BOOL:${WORDSPACE_GPU_SPEECH}>)
 

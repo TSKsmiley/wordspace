@@ -7,6 +7,9 @@
 #include <godot_cpp/classes/collision_shape3d.hpp>
 #include <godot_cpp/classes/cylinder_mesh.hpp>
 #include <godot_cpp/classes/engine.hpp>
+#include <godot_cpp/classes/immediate_mesh.hpp>
+#include <godot_cpp/classes/torus_mesh.hpp>
+#include <godot_cpp/classes/world3d.hpp>
 #include <godot_cpp/classes/label3d.hpp>
 #include <godot_cpp/classes/omni_light3d.hpp>
 #include <godot_cpp/classes/interval_tweener.hpp>
@@ -745,6 +748,196 @@ void PrefabPowerButton::interact(double p_delta) {
 }
 
 // ---------------------------------------------------------------------------
+// Movement
+
+void PrefabMovement::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_speed", "speed"), &PrefabMovement::set_speed);
+	ClassDB::bind_method(D_METHOD("get_speed"), &PrefabMovement::get_speed);
+	ClassDB::bind_method(D_METHOD("set_turn", "turn"), &PrefabMovement::set_turn);
+	ClassDB::bind_method(D_METHOD("get_turn"), &PrefabMovement::get_turn);
+	ClassDB::bind_method(D_METHOD("set_snap_degrees", "degrees"), &PrefabMovement::set_snap_degrees);
+	ClassDB::bind_method(D_METHOD("get_snap_degrees"), &PrefabMovement::get_snap_degrees);
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "speed"), "set_speed", "get_speed");
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "turn", PROPERTY_HINT_ENUM, "snap,smooth"), "set_turn", "get_turn");
+	ADD_PROPERTY(PropertyInfo(Variant::FLOAT, "snap_degrees"), "set_snap_degrees", "get_snap_degrees");
+}
+
+void PrefabMovement::build() {
+	// A small glowing ring with arrows' worth of meaning: "movement is on in this world".
+	Ref<CylinderMesh> ring;
+	ring.instantiate();
+	ring->set_top_radius(0.12 * size);
+	ring->set_bottom_radius(0.12 * size);
+	ring->set_height(0.01);
+	marker = add_mesh("marker", ring, Color(0.3, 0.8, 1.0), nullptr, true);
+	if (label.is_empty()) {
+		label = "movement (play mode)";
+	}
+	add_label(Vector3(0, 0.08 * size, 0));
+}
+
+void PrefabMovement::interact(double p_delta) {
+	BehaviorHost *h = BehaviorHost::get_singleton();
+	if (!h) {
+		return;
+	}
+	bool play = h->play_mode;
+	set_visible(!play);
+	if (play && h->is_xr()) {
+		loco.step(h->input_stick("left"), h->input_stick("right"), p_delta);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Teleport
+
+void PrefabTeleport::_bind_methods() {
+	ClassDB::bind_method(D_METHOD("set_hand", "hand"), &PrefabTeleport::set_hand);
+	ClassDB::bind_method(D_METHOD("get_hand"), &PrefabTeleport::get_hand);
+	ClassDB::bind_method(D_METHOD("set_turn", "turn"), &PrefabTeleport::set_turn);
+	ClassDB::bind_method(D_METHOD("get_turn"), &PrefabTeleport::get_turn);
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "hand", PROPERTY_HINT_ENUM, "any,left,right"), "set_hand", "get_hand");
+	ADD_PROPERTY(PropertyInfo(Variant::STRING, "turn", PROPERTY_HINT_ENUM, "snap,off"), "set_turn", "get_turn");
+}
+
+void PrefabTeleport::build() {
+	// Edit-mode marker: a small glowing disc with a dot, like a landing spot.
+	Ref<CylinderMesh> disc;
+	disc.instantiate();
+	disc->set_top_radius(0.12 * size);
+	disc->set_bottom_radius(0.12 * size);
+	disc->set_height(0.01);
+	marker = add_mesh("marker", disc, Color(0.55, 0.5, 1.0), nullptr, true);
+	if (label.is_empty()) {
+		label = "teleport (play mode)";
+	}
+	add_label(Vector3(0, 0.08 * size, 0));
+
+	// The arc and the landing ring live in world space (top level), hidden until you aim.
+	arc_mat.instantiate();
+	arc_mat->set_shading_mode(BaseMaterial3D::SHADING_MODE_UNSHADED);
+	arc_mat->set_transparency(BaseMaterial3D::TRANSPARENCY_ALPHA);
+	arc_mat->set_cull_mode(BaseMaterial3D::CULL_DISABLED);
+	arc_mat->set_flag(BaseMaterial3D::FLAG_ALBEDO_FROM_VERTEX_COLOR, true);
+	Ref<ImmediateMesh> im;
+	im.instantiate();
+	arc = memnew(MeshInstance3D);
+	arc->set_name("_part_arc");
+	arc->set_mesh(im);
+	arc->set_material_override(arc_mat);
+	arc->set_as_top_level(true);
+	arc->set_visible(false);
+	add_child(arc);
+	Ref<TorusMesh> tm;
+	tm.instantiate();
+	tm->set_inner_radius(0.22);
+	tm->set_outer_radius(0.27);
+	ring = add_mesh("landing", tm, Color(0.45, 0.85, 1.0), nullptr, true);
+	ring->set_as_top_level(true);
+	ring->set_visible(false);
+}
+
+void PrefabTeleport::hide_arc() {
+	if (arc) {
+		arc->set_visible(false);
+	}
+	if (ring) {
+		ring->set_visible(false);
+	}
+}
+
+void PrefabTeleport::draw_arc(const std::vector<Vector3> &p_points, bool p_valid, const Vector3 &p_land) {
+	Ref<ImmediateMesh> im = arc->get_mesh();
+	im->clear_surfaces();
+	if (p_points.size() < 2) {
+		return;
+	}
+	Color c = p_valid ? Color(0.45, 0.85, 1.0, 0.9) : Color(1.0, 0.35, 0.35, 0.7);
+	Vector3 eye = wordspace::Locomotion::head ? wordspace::Locomotion::head->get_global_position() : Vector3(0, 1.6, 0);
+	// A ribbon that always faces the eye, 2.5 cm wide.
+	im->surface_begin(Mesh::PRIMITIVE_TRIANGLE_STRIP, arc_mat);
+	for (size_t i = 0; i < p_points.size(); i++) {
+		Vector3 a = p_points[i];
+		Vector3 seg = p_points[std::min(i + 1, p_points.size() - 1)] - p_points[i > 0 && i + 1 == p_points.size() ? i - 1 : i];
+		Vector3 side = seg.cross(eye - a);
+		side = side.length() > 1e-5 ? side.normalized() * 0.0125 : Vector3(0.0125, 0, 0);
+		Color ci = c;
+		ci.a *= 0.3 + 0.7 * (double)i / (double)(p_points.size() - 1); // fades in from the hand
+		im->surface_set_color(ci);
+		im->surface_add_vertex(a - side);
+		im->surface_set_color(ci);
+		im->surface_add_vertex(a + side);
+	}
+	im->surface_end();
+	arc->set_global_transform(Transform3D());
+	arc->set_visible(true);
+	ring->set_visible(p_valid);
+	if (p_valid) {
+		ring->set_global_transform(Transform3D(Basis(), p_land + Vector3(0, 0.02, 0)));
+	}
+}
+
+void PrefabTeleport::interact(double p_delta) {
+	BehaviorHost *h = BehaviorHost::get_singleton();
+	if (!h) {
+		return;
+	}
+	bool play = h->play_mode;
+	if (marker) {
+		marker->set_visible(!play);
+	}
+	if (Node3D *l = Object::cast_to<Node3D>(get_node_or_null(NodePath("_part_label")))) {
+		l->set_visible(!play);
+	}
+	if (!play || !h->is_xr()) {
+		aiming = -1;
+		hide_arc();
+		return;
+	}
+	const char *sides[2] = { "left", "right" };
+	if (aiming < 0) {
+		for (int i = 0; i < 2; i++) {
+			if (hand != "any" && hand != sides[i]) {
+				continue;
+			}
+			Vector2 s = h->input_stick(sides[i]);
+			if (s.y > 0.6 && std::abs(s.x) < 0.6) {
+				aiming = i;
+				break;
+			}
+		}
+	}
+	if (aiming >= 0) {
+		Vector2 s = h->input_stick(sides[aiming]);
+		Dictionary r = h->aim_ray(sides[aiming]);
+		std::vector<Vector3> pts;
+		Vector3 land;
+		Ref<World3D> w = get_world_3d();
+		bool ok = wordspace::Locomotion::teleport_arc(w.ptr(), r["origin"], r["direction"], pts, land);
+		if (s.length() < 0.3) {
+			// Stick let go: go there if the arc ended on ground.
+			if (ok) {
+				wordspace::Locomotion::teleport(land);
+				buzz(sides[aiming], 0.3);
+				Dictionary d;
+				d["position"] = land;
+				emit_world_event("teleported", d);
+			}
+			aiming = -1;
+			hide_arc();
+		} else {
+			draw_arc(pts, ok, land);
+		}
+	}
+	if (turn) {
+		// The stick that isn't aiming turns (with hand "any", the right one when nothing aims).
+		int t = aiming == 1 ? 0 : 1;
+		if (hand == "right" && aiming < 0) t = 0;
+		loco.step(Vector2(), h->input_stick(sides[t]), p_delta);
+	}
+}
+
+// ---------------------------------------------------------------------------
 // Library
 
 namespace prefab_library {
@@ -778,6 +971,15 @@ json list() {
 										{ "cabinet", "bool, default true; false puts the TV's own foot on the surface" }, { "glow", "screen glow light energy, default 0.5" } } },
 					{ "event", "tv_toggled" },
 					{ "tip", "Add a power_button with params {\"target\": <tv id>} to switch it." } },
+			{ { "name", "movement" },
+					{ "description", "Lets the user walk around in play mode with the thumbsticks, like in edit mode (left stick moves where they look, right stick turns). Add it when the user wants default movement in their game or world. Invisible in play mode; a small ring marks it in edit mode. One per world is enough." },
+					{ "params", { { "speed", "metres per second, default 2" }, { "turn", "\"snap\" (default) or \"smooth\"" }, { "snap_degrees", "default 30" } } },
+					{ "tip", "If the user turned on reduced motion (a comfort setting), the stick moves a ghost of them and they jump there on release; turning is snap. Nothing to set here." } },
+			{ { "name", "teleport" },
+					{ "description", "Classic point-and-teleport for play mode: push a thumbstick forward and an arc comes out of that controller; let go and the user lands where it ends (on floor-like ground; red arc = can't land). The other stick snap-turns. Add it when the user wants teleport movement in their game or world. Invisible in play mode; a small disc marks it in edit mode. One per world is enough." },
+					{ "params", { { "hand", "\"any\" (default), \"left\" or \"right\": which stick aims" }, { "turn", "\"snap\" (default) or \"off\"" } } },
+					{ "event", "teleported" },
+					{ "tip", "With a movement prefab in the same world, set hand \"right\" and turn \"off\" here, so the left stick walks and the right stick teleports." } },
 			{ { "name", "power_button" },
 					{ "description", "A small round button that toggles another object (a tv, a toggle_switch, anything with toggle()). Its cap glows green while the target is on, red while off." },
 					{ "signals", json::array({ "pressed()" }) },
@@ -793,6 +995,8 @@ Prefab *create(const std::string &p_name) {
 	if (p_name == "lever") return memnew(PrefabLever);
 	if (p_name == "tv" || p_name == "television") return memnew(PrefabTV);
 	if (p_name == "power_button") return memnew(PrefabPowerButton);
+	if (p_name == "movement" || p_name == "locomotion" || p_name == "smooth_movement") return memnew(PrefabMovement);
+	if (p_name == "teleport" || p_name == "teleporter" || p_name == "point_and_teleport") return memnew(PrefabTeleport);
 	return nullptr;
 }
 

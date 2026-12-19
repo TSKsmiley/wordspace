@@ -12,6 +12,7 @@
 
 #include "lobby.h"
 
+#include <deque>
 #include <functional>
 #include <set>
 #include <string>
@@ -31,15 +32,22 @@ public:
 	struct Setup {
 		Node3D *root = nullptr; // the Wordspace node; the panel goes under it, outside Objects
 		Node3D *head = nullptr;
+		Node3D *left_hand = nullptr; // controller aim poses: the talk-button hint goes on them (VR)
+		Node3D *right_hand = nullptr;
 		Node3D *objects = nullptr; // watched for switches and lights changing
 		Node3D *status_panel = nullptr; // right wrist (VR) / bottom of the view (flatscreen)
 		Node3D *reply_panel = nullptr; // left wrist / top of the view
 		bool xr = false;
 		std::function<void(const String &)> say;
+		std::function<bool()> speaking; // any voice audio playing right now (Claude's replies too)
+		std::function<void()> hush; // stop talking now
+		bool narrate = true; // read the steps aloud (the Voice button on the panel)
+		std::function<void(bool)> save_narrate;
 		std::function<void()> to_lobby;
 	};
 
 	enum class Check {
+		Reply, // the user talked to Claude and Claude answered
 		AnyChange, // Claude changed the world
 		There, // ... after "there"/"here" with pointing
 		This, // ... after "this"/"that" pointing at an object
@@ -77,6 +85,8 @@ public:
 	ToolResult test_tool(const nlohmann::json &p_args);
 
 	void skip(); // go to the next step without doing this one
+	void set_narrate(bool p_on);
+	bool narrating() const { return links.narrate; }
 
 private:
 	void build_panel();
@@ -84,6 +94,12 @@ private:
 	void complete();
 	void place_panel(bool p_snap);
 	bool check_turn() const;
+	void speak_step();
+	void update_speech();
+	bool voice_busy() const;
+	void update_voice_button();
+	void build_talk_hints();
+	void update_talk_hints(double p_delta);
 	String step_text(const Step &p_s) const;
 
 	Setup links;
@@ -94,10 +110,40 @@ private:
 	godot::Ref<godot::StandardMaterial3D> accent_mat;
 	std::vector<godot::Ref<godot::StandardMaterial3D>> dots;
 	MenuCards buttons;
+	// A blue ring over the talk button and a label on a springy line, per controller.
+	struct TalkHint {
+		Node3D *root = nullptr; // on the controller, at the button
+		Node3D *hand = nullptr;
+		godot::MeshInstance3D *dot = nullptr; // where the button should be, until the real one is found
+		godot::MeshInstance3D *button = nullptr; // the controller model's own B/Y part, glowing
+		uint64_t button_id = 0;
+		double next_search = 0.0;
+		godot::MeshInstance3D *line = nullptr;
+		Node3D *badge = nullptr; // top level: moved by the spring
+		Vector3 pos, vel;
+		bool settled = false;
+		bool left = false;
+	};
+	std::vector<TalkHint> talk_hints;
+	godot::Ref<godot::StandardMaterial3D> hint_mat;
+	godot::Ref<godot::StandardMaterial3D> glow_mat;
+	godot::Ref<godot::StandardMaterial3D> button_glow;
+	bool logged_model_parts = false;
+	godot::MeshInstance3D *find_button(Node3D *p_hand, bool p_left);
+	bool force_talk_hint = false; // test tool: show the hint on flatscreen too
+	bool requested = false; // the user said something this turn
 	int step = 0;
 	bool done_flash = false; // step completed, moving on shortly
 	double next_at = -1.0;
+	double done_at = 0.0;
 	double t = 0.0;
+
+	// Narration, one sentence at a time with a pause between them, so a first-time
+	// user can follow. Nothing new is said while Claude (or the panel) is talking.
+	std::deque<String> speech;
+	bool awaiting_audio = false; // said something, piper hasn't started playing it yet
+	double said_at = -100.0;
+	double last_voice = -100.0;
 
 	// What happened in the current turn.
 	struct Turn {
@@ -108,6 +154,7 @@ private:
 		bool changed = false;
 	};
 	Turn turn;
+	bool step_pointed = false; // pointed at an object in any turn of this step (the move can come a turn later)
 	bool satisfied = false; // set as soon as the step's goal is met; advances when the turn ends
 
 	std::string interact_state() const; // on/off of every switch, button, TV and light

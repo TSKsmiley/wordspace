@@ -25,6 +25,7 @@
 #include <godot_cpp/classes/visual_instance3d.hpp>
 #include <godot_cpp/classes/world3d.hpp>
 #include <godot_cpp/classes/xr_controller3d.hpp>
+#include <godot_cpp/classes/worker_thread_pool.hpp>
 #include <godot_cpp/classes/file_access.hpp>
 #include <godot_cpp/classes/json.hpp>
 #include <godot_cpp/classes/os.hpp>
@@ -102,6 +103,7 @@ int run_program(const std::vector<std::string> &args) {
 const std::set<std::string> &read_only_tools() {
 	static const std::set<std::string> s = {
 		"list_objects", "get_user_pose", "list_behaviors", "check_script", "get_errors", "list_prefabs", "save_prefab",
+		"get_performance", "profile_performance",
 		// scene-awareness tools from the world-tools branch
 		"get_scene_tree", "inspect", "query_region", "get_class_info", "capture_view", "get_events",
 	};
@@ -130,7 +132,9 @@ target object, at the object's origin, so anything you add as its child moves wi
 - `_ready()`: setup, runs when attached, after a hot reload and after undo.
 - `_tick(delta)`: per-frame logic. Do NOT define `_process` or `_physics_process`: the watchdog times
   `_tick` and switches off behaviors that take more than about 2 ms per frame for a while, take 50 ms
-  once, or raise 10 errors within 5 s.
+  once, or raise 10 errors within 5 s. Keep `_tick` cheap (the headset draws 90 frames a second): cache
+  nodes in `_ready`, don't search the tree, allocate or spawn every frame, and free what you spawn.
+  profile_performance shows what each behavior costs.
 - `_exit_tree()`: cleanup when detached.
 - Signals (`body_entered` on an Area3D you create, Timer timeouts, tweens) work as usual.
 
@@ -153,6 +157,41 @@ target object, at the object's origin, so anything you add as its child moves wi
   ...) and add them as children of the behavior. Things you spawn as your own children vanish when
   the behavior is detached, which is usually what you want.
 
+## Background work (worker threads)
+
+For heavy computation (generating meshes or terrain, pathfinding, simulating many things, sorting
+big arrays) don't block frames: run it on a worker thread and use the result on the main thread.
+
+- `run_in_background(work: Callable, done: Callable = Callable()) -> int`: `work()` runs on a worker
+  thread; its return value is passed to `done(result)`, which runs on the main thread in a later frame.
+  Returns a task id (0 if it could not start). At most 4 tasks per behavior at a time.
+- `background_busy() -> bool`: a task of this behavior is still running.
+- `background_cancelled() -> bool`: the behavior is being removed or reloaded. Long loops in `work`
+  must check it and return early (removal waits for the work to end).
+
+Rules for `work`: it must NOT touch nodes in the world (no `target`, `add_child`, positions, input,
+find_object, tweens, signals): copy what it needs into local variables first, compute data
+(numbers, arrays, PackedVector3Array, Dictionary, or a new ArrayMesh/SurfaceTool resource that isn't
+in the world yet) and return it. Apply the result in `done`. Don't write member variables from
+`work` that `_tick` reads at the same time; pass data in and out instead.
+
+```gdscript
+extends Behavior
+
+func _ready():
+	var seed_value := int(params.get("seed", 1))
+	run_in_background(func(): return build_terrain(seed_value), func(mesh): $Ground.mesh = mesh)
+
+func build_terrain(seed_value: int) -> ArrayMesh:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# ... thousands of vertices, checking background_cancelled() in long loops ...
+	return st.commit()
+```
+
+profile_performance shows each behavior's background time (`background_ms_per_s`) separately from
+its main-thread cost.
+
 ## Controller input
 
 hand is "left", "right" or "any" (default). button is "trigger", "grip", "a" (or "x"), "b" (or "y"),
@@ -172,7 +211,15 @@ hand is "left", "right" or "any" (default). button is "trigger", "grip", "a" (or
   The usual way to make something clickable: `if clicked(): ...`
 - `rumble(hand="any", strength=0.5, seconds=0.1)`: haptic buzz.
 
-B/Y is also push-to-talk, so prefer trigger, grip and A/X. In flatscreen tests both hands are the
+The user is in **edit mode** (building: B/Y is talk, grip grabs objects marked grabbable, sticks move them around) or **play
+mode** (trying the world: every button belongs to behaviors, no talking or moving; objects marked
+grabbable can still be picked up with grip, and behaviors see that grip too). Holding
+the menu button for a second switches. In edit mode behaviors only see trigger, A/X and menu (the rest
+read as not pressed and the stick as zero); in play mode they see everything. So games and vehicles
+work in play mode; use trigger and A/X for things that should also work while building. If a world
+should still let the user walk around in play mode, add the `movement` prefab (it gives play mode the
+edit-mode stick movement), or read the sticks yourself. A behavior can't switch modes; the
+set_mode tool can (switch to play when the user wants to try what you built). In flatscreen tests both hands are the
 crosshair: left mouse or Enter = trigger, F = grip, 1 = A/X, 2 = B/Y, Tab = menu, arrows = stick.
 Don't use XRServer, XRController3D or Input directly; these helpers work in VR and flatscreen alike.
 
@@ -621,6 +668,81 @@ json BehaviorHost::describe(Behavior *p_b) const {
 	};
 }
 
+namespace {
+struct TickWindow {
+	double sum_usec = 0.0;
+	double max_usec = 0.0;
+	int ticks = 0;
+	double bg_usec = 0.0;
+	int bg_tasks = 0;
+};
+TickWindow tick_window(const Behavior *p_b, double p_now, double p_seconds) {
+	TickWindow w;
+	int64_t now_sec = (int64_t)p_now;
+	int64_t first = (int64_t)std::floor(p_now - p_seconds);
+	for (const Behavior::PerfBucket &b : p_b->perf_buckets) {
+		if (b.sec >= first && b.sec <= now_sec && b.ticks > 0) {
+			w.sum_usec += b.sum_usec;
+			w.max_usec = std::max(w.max_usec, b.max_usec);
+			w.ticks += b.ticks;
+			w.bg_usec += b.bg_usec;
+			w.bg_tasks += b.bg_tasks;
+		}
+	}
+	return w;
+}
+double round2(double v) {
+	return std::round(v * 100.0) / 100.0;
+}
+} // namespace
+
+json BehaviorHost::tick_profile(double p_seconds) const {
+	p_seconds = std::clamp(p_seconds, 1.0, (double)Behavior::PERF_SECONDS - 2);
+	std::vector<std::pair<double, json>> rows;
+	for (Behavior *b : behaviors()) {
+		TickWindow w = tick_window(b, uptime, p_seconds);
+		json d = describe(b);
+		json row = {
+			{ "behavior_id", d["behavior_id"] },
+			{ "object_id", d["object_id"] },
+			{ "script", d["script"] },
+			{ "enabled", d["enabled"] },
+			{ "avg_ms", w.ticks ? round2(w.sum_usec / w.ticks / 1000.0) : 0.0 },
+			{ "max_ms", round2(w.max_usec / 1000.0) },
+			{ "ticks", w.ticks },
+			{ "ms_per_s", round2(w.sum_usec / 1000.0 / std::min(p_seconds, std::max(1.0, uptime))) },
+		};
+		if (w.bg_tasks || !b->tasks.empty()) {
+			row["background_ms_per_s"] = round2(w.bg_usec / 1000.0 / std::min(p_seconds, std::max(1.0, uptime)));
+			row["background_tasks_finished"] = w.bg_tasks;
+			row["background_running"] = (int)b->tasks.size();
+		}
+		if (b->tick_method_state == 0) {
+			row["note"] = "no _tick(): its cost (signals, timers, tweens) is not timed per behavior";
+		}
+		rows.push_back({ w.sum_usec + w.bg_usec * 0.25, row }); // background work weighs less: it doesn't hold up frames
+	}
+	std::stable_sort(rows.begin(), rows.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+	json out = json::array();
+	for (auto &r : rows) {
+		out.push_back(std::move(r.second));
+	}
+	return out;
+}
+
+double BehaviorHost::tick_ms_under(Node *p_node, double p_seconds) const {
+	double ms = 0.0;
+	for (Behavior *b : behaviors()) {
+		if (p_node == b || p_node->is_ancestor_of(b)) {
+			TickWindow w = tick_window(b, uptime, p_seconds);
+			if (w.ticks) {
+				ms += w.sum_usec / w.ticks / 1000.0;
+			}
+		}
+	}
+	return ms;
+}
+
 // ---------------------------------------------------------------------------
 // Per frame
 
@@ -633,6 +755,7 @@ void BehaviorHost::process(double p_delta) {
 	collect_runtime_errors();
 	scan_files(false);
 
+	double frame_tick_usec = 0.0;
 	for (Behavior *b0 : behaviors()) {
 		uint64_t oid = b0->get_instance_id();
 		Behavior *b = Object::cast_to<Behavior>(ObjectDB::get_instance(oid));
@@ -640,6 +763,13 @@ void BehaviorHost::process(double p_delta) {
 			continue;
 		}
 		b->elapsed += p_delta;
+		if (!b->tasks.empty()) {
+			frame_tick_usec += finish_background_tasks(b);
+			b = Object::cast_to<Behavior>(ObjectDB::get_instance(oid)); // a done callback may have freed it
+			if (!b || !b->is_inside_tree() || !b->is_enabled()) {
+				continue;
+			}
+		}
 		if (b->tick_method_state < 0) {
 			b->tick_method_state = b->has_method("_tick") ? 1 : 0;
 		}
@@ -655,11 +785,13 @@ void BehaviorHost::process(double p_delta) {
 		b->call("_tick", p_delta);
 		uint64_t dt = now_usec() - t0;
 		ticking_since_usec = 0;
+		frame_tick_usec += dt;
 
 		b = Object::cast_to<Behavior>(ObjectDB::get_instance(oid)); // the tick may have freed it
 		if (!b) {
 			continue;
 		}
+		b->record_tick(uptime, (double)dt);
 		b->tick_count++;
 		b->avg_usec = b->tick_count == 1 ? (double)dt : b->avg_usec * 0.9 + dt * 0.1;
 		if (dt > spike_usec) {
@@ -677,6 +809,87 @@ void BehaviorHost::process(double p_delta) {
 			b->slow_frames = 0;
 		}
 	}
+	last_frame_tick_usec = frame_tick_usec;
+}
+
+double BehaviorHost::finish_background_tasks(Behavior *p_b) {
+	uint64_t oid = p_b->get_instance_id();
+	std::vector<Ref<BehaviorTask>> finished;
+	for (size_t i = 0; i < p_b->tasks.size();) {
+		Ref<BehaviorTask> t = p_b->tasks[i];
+		if (t->finished.load()) {
+			WorkerThreadPool::get_singleton()->wait_for_task_completion(t->pool_id); // returns at once; frees the pool's slot
+			finished.push_back(t);
+			p_b->tasks.erase(p_b->tasks.begin() + i);
+		} else {
+			i++;
+		}
+	}
+	if (finished.empty()) {
+		return 0.0;
+	}
+	Behavior::PerfBucket &bk = p_b->bucket(uptime);
+	for (const Ref<BehaviorTask> &t : finished) {
+		bk.bg_usec += t->usec;
+		bk.bg_tasks++;
+	}
+	std::string script = to_std(p_b->get_script_path());
+	double spent = 0.0;
+	for (const Ref<BehaviorTask> &t : finished) {
+		if (!t->done.is_valid()) {
+			continue;
+		}
+		if (!ObjectDB::get_instance(oid)) {
+			break;
+		}
+		{
+			std::lock_guard<std::mutex> lock(ticking_mutex);
+			ticking_script = script;
+		}
+		uint64_t t0 = now_usec();
+		ticking_since_usec = t0;
+		if (t->done.get_argument_count() == 0) {
+			t->done.call();
+		} else {
+			t->done.call(t->result);
+		}
+		ticking_since_usec = 0;
+		spent += (double)(now_usec() - t0);
+	}
+	if (Behavior *b = Object::cast_to<Behavior>(ObjectDB::get_instance(oid))) {
+		b->bucket(uptime).sum_usec += spent; // main-thread cost of this behavior, with its _tick
+	}
+	return spent;
+}
+
+void BehaviorHost::set_waiting_for(Behavior *p_b, bool p_on) {
+	std::lock_guard<std::mutex> lock(ticking_mutex);
+	if (p_on) {
+		waiting_stack.push_back({ ticking_script, ticking_since_usec.load() });
+		ticking_script = to_std(p_b->get_script_path());
+		ticking_since_usec = now_usec();
+	} else if (!waiting_stack.empty()) {
+		ticking_script = waiting_stack.back().first;
+		ticking_since_usec = waiting_stack.back().second;
+		waiting_stack.pop_back();
+	}
+}
+
+json BehaviorHost::background_profile(double p_seconds) const {
+	double usec = 0.0;
+	int done = 0, running = 0;
+	int64_t first = (int64_t)std::floor(uptime - p_seconds);
+	for (Behavior *b : behaviors()) {
+		running += (int)b->tasks.size();
+		for (const Behavior::PerfBucket &k : b->perf_buckets) {
+			if (k.sec >= first && k.sec <= (int64_t)uptime) {
+				usec += k.bg_usec;
+				done += k.bg_tasks;
+			}
+		}
+	}
+	return { { "ms_per_s", std::round(usec / 1000.0 / std::min(p_seconds, std::max(1.0, uptime)) * 100.0) / 100.0 },
+		{ "tasks_finished", done }, { "running", running } };
 }
 
 void BehaviorHost::collect_runtime_errors() {
@@ -967,6 +1180,14 @@ double BehaviorHost::input_value(const String &p_button, const String &p_hand) {
 		if (m & (1 << h)) v = std::max(v, (double)input_now[h].value[b]);
 	}
 	return v;
+}
+
+bool BehaviorHost::behavior_may_read(const String &p_button) const {
+	if (play_mode) {
+		return true;
+	}
+	int b = button_index(p_button);
+	return b == BTN_TRIGGER || b == BTN_AX || b == BTN_MENU;
 }
 
 Vector2 BehaviorHost::input_stick(const String &p_hand) {
@@ -1425,6 +1646,8 @@ ToolResult BehaviorHost::run_tool(const std::string &p_name, const json &p_args,
 		r = tool_attach(p_args);
 	} else if (p_name == "detach_behavior") {
 		r = tool_detach(p_args);
+	} else if (p_name == "set_behavior_enabled") {
+		r = tool_set_enabled(p_args);
 	} else if (p_name == "list_behaviors") {
 		r = tool_list(p_args);
 	} else if (p_name == "check_script") {
@@ -1530,6 +1753,14 @@ json BehaviorHost::tool_definitions() const {
 					{ "inputSchema", { { "type", "object" },
 											 { "properties", { { "behavior_id", schema_string("Id from attach_behavior or list_behaviors.") } } },
 											 { "required", json::array({ "behavior_id" }) } } } },
+			{ { "name", "set_behavior_enabled" },
+					{ "description", "Pause (enabled=false) or resume a behavior without removing it. A paused behavior and everything "
+									 "under it stop processing (_tick, timers, particles). Also resumes one the watchdog switched off. "
+									 "Use it to test whether a behavior causes lag: pause it, profile_performance with fresh=true, compare." },
+					{ "inputSchema", { { "type", "object" },
+											 { "properties", { { "behavior_id", schema_string("Id from attach_behavior or list_behaviors.") },
+																	 { "enabled", { { "type", "boolean" } } } } },
+											 { "required", json::array({ "behavior_id", "enabled" }) } } } },
 			{ { "name", "list_behaviors" },
 					{ "description", "List attached behaviors (object, script, params, enabled, average tick time) and the behavior script files with their status." },
 					{ "inputSchema", { { "type", "object" }, { "properties", json::object() } } } },
@@ -1581,7 +1812,7 @@ json BehaviorHost::tool_definitions() const {
 }
 
 bool BehaviorHost::handles(const std::string &p_name) const {
-	static const std::set<std::string> names = { "attach_behavior", "detach_behavior", "list_behaviors", "check_script", "get_errors", "undo",
+	static const std::set<std::string> names = { "attach_behavior", "detach_behavior", "set_behavior_enabled", "list_behaviors", "check_script", "get_errors", "undo",
 		"list_prefabs", "insert_prefab", "save_prefab" };
 	return names.count(p_name) > 0 || (test_tools && starts_with(p_name, "test_"));
 }
@@ -1666,6 +1897,17 @@ ToolResult BehaviorHost::tool_detach(const json &p_args) {
 	b->get_parent()->remove_child(b);
 	b->queue_free();
 	return { "detached", false };
+}
+
+ToolResult BehaviorHost::tool_set_enabled(const json &p_args) {
+	Behavior *b = find_behavior(to_godot(p_args.value("behavior_id", std::string())));
+	if (!b) {
+		return { "no behavior with that id (see list_behaviors)", true };
+	}
+	bool on = p_args.value("enabled", true);
+	b->slow_frames = 0;
+	b->set_enabled(on);
+	return { describe(b), false };
 }
 
 ToolResult BehaviorHost::tool_list(const json &p_args) {
