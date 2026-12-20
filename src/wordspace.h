@@ -185,6 +185,7 @@ private:
 	std::vector<Node3D *> fallback_controller_meshes; // hidden once the runtime gives real models
 	std::vector<Node3D *> render_model_managers;
 	bool render_model_logged = false;
+	double controller_matte_timer = 0.0; // next time to re-check runtime controller materials
 	bool device_logged = false;
 
 	// Turn progress, shown while Claude works so a long turn never looks frozen.
