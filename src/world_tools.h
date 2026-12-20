@@ -14,6 +14,7 @@
 #include <godot_cpp/classes/camera3d.hpp>
 #include <godot_cpp/classes/node3d.hpp>
 #include <godot_cpp/classes/sub_viewport.hpp>
+#include <godot_cpp/classes/texture2d.hpp>
 
 #include <functional>
 #include <future>
@@ -39,6 +40,7 @@ public:
 		McpServer *mcp = nullptr;
 		bool hands_tracked = false; // false in flatscreen: hands don't move, skip hand events
 		godot::String world_dir; // absolute; relative model paths and downloads live here
+		godot::String world_res; // the same folder as a resource path (user://worlds/default); images load from it
 		godot::String saves_dir; // absolute; named world saves (world_save.cpp)
 		// Runs another tool the normal way (used to re-attach behaviors on load).
 		std::function<ToolResult(const std::string &, const nlohmann::json &)> run_tool;
@@ -139,7 +141,7 @@ private:
 		uint64_t token;
 		std::unique_ptr<Download> download;
 		nlohmann::json args;
-		enum Kind { URL, CATALOG, LIBRARY_FILES, LIBRARY_FETCH } kind = URL;
+		enum Kind { URL, CATALOG, LIBRARY_FILES, LIBRARY_FETCH, IMAGE } kind = URL;
 		std::vector<std::pair<std::string, godot::String>> queue; // (url, destination file), front = downloading
 		godot::String main_file;
 	};
@@ -165,6 +167,20 @@ private:
 	ToolResult set_environment(const nlohmann::json &a);
 	nlohmann::json describe_environment() const;
 	ToolResult apply_sky_hdri(const godot::String &p_file, const nlohmann::json &a);
+	bool set_sky_panorama(const godot::Ref<godot::Texture2D> &p_texture, const nlohmann::json &a, std::string &r_error);
+
+	// Images (world_images.cpp): picture files kept in images/ of the world folder, used as
+	// textures, panels, skies, decals and sprites; load_world_image takes "images/x.png" or a resource path.
+	static nlohmann::json image_tool_definitions();
+	ToolResult import_image(const nlohmann::json &a);
+	ToolResult list_images(const nlohmann::json &a);
+	ToolResult add_image(const nlohmann::json &a);
+	ToolResult apply_image(const nlohmann::json &a);
+	ToolResult store_image(const godot::PackedByteArray &p_bytes, const godot::String &p_name_hint, const std::string &p_source, const nlohmann::json &a);
+	void finish_image_download(PendingImport &p);
+	godot::Ref<godot::Texture2D> load_world_image(const std::string &p_image, std::string &r_error) const;
+	godot::String images_dir() const; // absolute
+	godot::String images_res() const; // as a resource path
 	ToolResult apply_ground_textures(const godot::String &p_dir, const nlohmann::json &a);
 	godot::Node *scenery_node(const char *p_class, const char *p_name) const;
 	// Fades the floor's edge into the sky and matches a gradient sky's ground to the floor.

@@ -101,7 +101,7 @@ json WorldTools::definitions() {
 		{ "required", json::array({ "type" }) },
 	};
 
-	return json::array({
+	json defs = json::array({
 			{ { "name", "get_scene_tree" },
 					{ "description", "The scene tree: every node with its path, class, world position and a short summary. Objects you create live under `Objects`; the user's head and hands are under `XROrigin3D`. Paths from here work in every other tool." },
 					{ "inputSchema", obj_schema({ { "root", str_prop("Path to start from. Default: the whole world.") },
@@ -214,6 +214,10 @@ json WorldTools::definitions() {
 														{ "types", { { "type", "array" }, { "items", { { "type", "string" } } }, { "description", "e.g. [\"speech\", \"look\", \"point\", \"button\", \"grab\", \"release\"] or a behavior's own type." } } },
 														{ "limit", num_prop("Most events to return. Default 50.") } }) } },
 	});
+	for (const json &t : image_tool_definitions()) {
+		defs.push_back(t);
+	}
+	return defs;
 }
 
 std::string WorldTools::instructions() {
@@ -229,6 +233,13 @@ std::string WorldTools::instructions() {
 		   "it looks far better than anything built from primitives, and library models are already real size, so leave out "
 		   "fit_size unless the user asks for a size. Build with create_node for abstract or simple shapes, for things no model "
 		   "fits, and for parts you will animate. Create things under Objects so undo covers them. "
+		   "Pictures: import_image brings a PNG/JPG/WebP/SVG into images/ of the world folder from a URL (find one with "
+		   "WebSearch/WebFetch: you need the direct link to the image file), a file on the headset, or SVG you write (signs, "
+		   "icons, diagrams). Then add_image hangs it in the world as a picture/poster/screen/sprite, apply_image puts it on "
+		   "an object as its colour, normal, roughness, metallic, emission, AO or height map (or on a Sprite3D/Decal), and "
+		   "set_environment sky.image makes a 360° panorama the sky. Anywhere a texture property takes a resource you can also "
+		   "give \"images/x.png\" (Decal, Sprite3D, materials, shaders, UI); behaviors load() it by its resource path. Read "
+		   "images/x.png with your Read tool to look at a picture yourself (e.g. a reference photo). "
 		   "Ground and lighting are yours too: set_environment changes sky (colours or a photographic sky), sun, time of day, "
 		   "fog and the floor (colour or a ground texture like grass); search_models kind sky/ground finds them. "
 		   "Saving: \"save this/the world as X\" means save_world; \"load X\" load_world; \"new world\" new_world. "
@@ -250,7 +261,8 @@ std::string WorldTools::instructions() {
 bool WorldTools::handles(const std::string &n) {
 	static const char *names[] = { "get_scene_tree", "inspect", "query_region", "get_class_info", "create_node",
 		"set_properties", "delete_node", "reparent_node", "capture_view", "get_events", "import_model", "search_models",
-		"save_world", "load_world", "new_world", "list_worlds", "set_environment", "world_notes", "add_physics" };
+		"save_world", "load_world", "new_world", "list_worlds", "set_environment", "world_notes", "add_physics",
+		"import_image", "list_images", "add_image", "apply_image" };
 	for (const char *x : names) {
 		if (n == x) {
 			return true;
@@ -301,6 +313,10 @@ ToolResult WorldTools::call(const std::string &n, const json &a) {
 	if (n == "set_environment") return set_environment(a);
 	if (n == "world_notes") return world_notes(a);
 	if (n == "add_physics") return add_physics(a);
+	if (n == "import_image") return import_image(a);
+	if (n == "list_images") return list_images(a);
+	if (n == "add_image") return add_image(a);
+	if (n == "apply_image") return apply_image(a);
 	return err("unknown tool: " + n);
 }
 

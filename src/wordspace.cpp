@@ -282,6 +282,8 @@ void Wordspace::_ready() {
 		ws.mcp = &mcp;
 		ws.hands_tracked = xr_active;
 		ws.world_dir = ProjectSettings::get_singleton()->globalize_path(world_res);
+		ws.world_res = world_res;
+		wordspace::set_world_resource_dir(world_res); // "images/x.png" works as a resource value
 		// Saves are shared by the default world; a --world= run keeps its own, so a demo
 		// or test never becomes the "last session" the app restores next time.
 		ws.saves_dir = ProjectSettings::get_singleton()->globalize_path(world_res == "user://worlds/default" ? String("user://saves") : world_res.path_join("saves"));
@@ -865,6 +867,8 @@ void Wordspace::start_claude() {
 	for (const std::string &rule : BehaviorHost::allowed_tools()) {
 		allowed.push_back(rule); // Claude writes behavior scripts under behaviors/
 	}
+	allowed.push_back("WebSearch"); // finding pictures (import_image downloads them) and looking things up
+	allowed.push_back("WebFetch");
 	std::string allowed_csv;
 	for (size_t i = 0; i < allowed.size(); i++) {
 		allowed_csv += (i ? "," : "") + allowed[i];
@@ -879,7 +883,7 @@ void Wordspace::start_claude() {
 		"--strict-mcp-config",
 		"--allowedTools", allowed_csv,
 		"--disallowedTools", "Bash",
-		"--tools", "Read,Glob,Grep,Edit,Write", // the only built-in tools: files in the world folder
+		"--tools", "Read,Glob,Grep,Edit,Write,WebSearch,WebFetch", // files in the world folder, and reading the web
 		"--permission-mode", "dontAsk", // anything not allowed above is refused, never prompted
 		"--settings", BehaviorHost::claude_settings(), // file tools stay inside the world folder
 		"--append-system-prompt", std::string(SYSTEM_PROMPT) + BehaviorHost::system_prompt() + wordspace::RoomTools::system_prompt(),

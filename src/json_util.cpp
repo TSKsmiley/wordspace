@@ -385,6 +385,22 @@ json object_properties_json(Object *p_obj, int p_depth, bool p_only_changed) {
 	return out;
 }
 
+namespace {
+std::string world_res_dir; // std::string: a global godot::String can't be built before the engine is up
+} // namespace
+
+void set_world_resource_dir(const String &p_dir) {
+	world_res_dir = to_std(p_dir);
+}
+
+String world_resource_path(const String &p_relative) {
+	String p = p_relative.strip_edges().trim_prefix("./");
+	if (world_res_dir.empty() || p.is_empty() || p.contains("..") || p.contains(":") || p.begins_with("/") || p.begins_with("~")) {
+		return String();
+	}
+	return to_godot(world_res_dir).path_join(p);
+}
+
 bool json_to_resource(const json &j, const String &p_class_hint, Variant &r_out, std::string &r_error) {
 	ClassDBSingleton *db = ClassDBSingleton::get_singleton();
 	if (j.is_null()) {
@@ -394,8 +410,12 @@ bool json_to_resource(const json &j, const String &p_class_hint, Variant &r_out,
 	if (j.is_string()) {
 		String path = to_godot(j.get<std::string>());
 		if (!path.begins_with("res://") && !path.begins_with("user://")) {
-			r_error = "a resource is {\"type\": \"ClassName\", ...properties} or a res:// path";
-			return false;
+			String rel = world_resource_path(path);
+			if (rel.is_empty()) {
+				r_error = "a resource is {\"type\": \"ClassName\", ...properties}, a res:// path, or a world-folder path like images/cat.png";
+				return false;
+			}
+			path = rel;
 		}
 		Ref<Resource> res = ResourceLoader::get_singleton()->load(path);
 		if (res.is_null()) {

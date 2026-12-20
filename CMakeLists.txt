@@ -67,6 +67,8 @@ add_library(wordspace SHARED
     src/prefabs.cpp
     src/library.cpp
     src/json_util.cpp
+    src/image_loader.cpp
+    src/world_images.cpp
     src/world_tools.cpp
     src/world_tools_models.cpp
     src/world_save.cpp

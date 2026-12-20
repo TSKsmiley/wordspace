@@ -948,7 +948,7 @@ namespace wordspace {
 bool WorldTools::is_read_only_tool(const std::string &p_name) {
 	static const char *names[] = { "get_scene_tree", "inspect", "query_region", "get_class_info", "capture_view", "get_events",
 		"search_models", "list_worlds", "list_objects", "list_behaviors", "get_errors", "get_performance", "profile_performance", "get_user_pose",
-		"list_prefabs", "check_script", "save_world", "save_prefab", "get_measurements" };
+		"list_prefabs", "check_script", "save_world", "save_prefab", "get_measurements", "list_images", "import_image" };
 	for (const char *n : names) {
 		if (p_name == n) {
 			return true;

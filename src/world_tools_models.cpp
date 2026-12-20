@@ -245,13 +245,17 @@ bool WorldTools::step_job(PendingImport &p) {
 		return false;
 	};
 	if (!p.download->ok()) {
-		std::string what = p.kind == PendingImport::CATALOG ? "the model library" : "the model";
+		std::string what = p.kind == PendingImport::CATALOG ? "the model library" : p.kind == PendingImport::IMAGE ? "the image" : "the model";
 		return answer(fail("could not download " + what + ": " + p.download->error() + " (" + p.download->url() + ")"));
 	}
 
 	switch (p.kind) {
 		case PendingImport::URL:
 			finish_import(p);
+			return false;
+
+		case PendingImport::IMAGE:
+			finish_image_download(p);
 			return false;
 
 		case PendingImport::CATALOG: {

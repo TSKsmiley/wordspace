@@ -3,6 +3,7 @@
 #include "behavior.h"
 #include "behavior_host.h"
 #include "devlog_godot.h"
+#include "image_loader.h"
 #include "prefabs.h"
 #include "wordspace.h"
 
@@ -30,9 +31,14 @@ void initialize_wordspace_module(ModuleInitializationLevel p_level) {
 	GDREGISTER_CLASS(PrefabMovement);
 	GDREGISTER_CLASS(PrefabTeleport);
 	GDREGISTER_CLASS(Wordspace);
+	GDREGISTER_INTERNAL_CLASS(ImageFileLoader);
+	ImageFileLoader::install(); // load() of PNG/JPG/... files outside res://
 }
 
 void uninitialize_wordspace_module(ModuleInitializationLevel p_level) {
+	if (p_level == MODULE_INITIALIZATION_LEVEL_SCENE) {
+		ImageFileLoader::uninstall();
+	}
 }
 
 extern "C" {

@@ -133,6 +133,9 @@ json WorldTools::describe_environment() const {
 				if (m->has_meta("library_id")) {
 					sky["library_id"] = to_std(String(m->get_meta("library_id")));
 				}
+				if (m->has_meta("image")) {
+					sky["image"] = to_std(String(m->get_meta("image")));
+				}
 			}
 			if (env->get_background() == Environment::BG_COLOR) {
 				sky["color"] = variant_to_json(env->get_bg_color());
@@ -333,6 +336,13 @@ ToolResult WorldTools::set_environment(const json &a) {
 			library_purpose = "sky";
 			library_args = o;
 		}
+		if (o.contains("image") && o["image"].is_string()) {
+			std::string e;
+			Ref<Texture2D> tex = load_world_image(o["image"].get<std::string>(), e);
+			if (tex.is_null() || !set_sky_panorama(tex, o, e)) {
+				return fail("sky.image: " + e);
+			}
+		}
 	}
 
 	if (a.contains("floor") && a["floor"].is_object()) {
@@ -404,20 +414,22 @@ ToolResult WorldTools::set_environment(const json &a) {
 	return { describe_environment(), false };
 }
 
-ToolResult WorldTools::apply_sky_hdri(const String &p_file, const json &a) {
+bool WorldTools::set_sky_panorama(const Ref<Texture2D> &p_texture, const json &a, std::string &r_error) {
 	WorldEnvironment *we = Object::cast_to<WorldEnvironment>(scenery_node("WorldEnvironment", nullptr));
 	Ref<Environment> env = we ? we->get_environment() : Ref<Environment>();
 	if (env.is_null()) {
-		return fail("there is no sky in this world");
-	}
-	Ref<Image> img = Image::load_from_file(p_file);
-	if (img.is_null() || img->is_empty()) {
-		return fail("could not read the sky image " + to_std(p_file.get_file()));
+		r_error = "there is no sky in this world";
+		return false;
 	}
 	Ref<PanoramaSkyMaterial> m;
 	m.instantiate();
-	m->set_panorama(ImageTexture::create_from_image(img));
-	m->set_meta("library_id", to_godot(a.value("library_id", std::string())));
+	m->set_panorama(p_texture);
+	if (a.contains("library_id")) {
+		m->set_meta("library_id", to_godot(a.value("library_id", std::string())));
+	}
+	if (a.contains("image") && a["image"].is_string()) {
+		m->set_meta("image", to_godot(a["image"].get<std::string>()));
+	}
 	double energy;
 	if (get_num(a, "energy", energy)) {
 		m->set_energy_multiplier(std::clamp(energy, 0.0, 16.0));
@@ -431,6 +443,18 @@ ToolResult WorldTools::apply_sky_hdri(const String &p_file, const json &a) {
 	env->set_background(Environment::BG_SKY);
 	env->set_ambient_source(Environment::AMBIENT_SOURCE_SKY);
 	env->set_reflection_source(Environment::REFLECTION_SOURCE_SKY);
+	return true;
+}
+
+ToolResult WorldTools::apply_sky_hdri(const String &p_file, const json &a) {
+	Ref<Image> img = Image::load_from_file(p_file);
+	if (img.is_null() || img->is_empty()) {
+		return fail("could not read the sky image " + to_std(p_file.get_file()));
+	}
+	std::string e;
+	if (!set_sky_panorama(ImageTexture::create_from_image(img), a, e)) {
+		return fail(e);
+	}
 	blend_floor_into_sky();
 	log("environment_changed", { { "sky", a.value("library_id", std::string()) } });
 	json out = describe_environment();

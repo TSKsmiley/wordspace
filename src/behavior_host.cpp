@@ -236,6 +236,13 @@ func _ready():
 	find_object(params.button).toggled.connect(func(on): target.visible = on)
 ```
 
+## Pictures
+
+Pictures brought in with import_image live in `images/` of this folder. In a script, load one by the
+`resource` path import_image returned (e.g. `load("user://worlds/default/images/cat.png")`, a literal
+path) to get a Texture2D: swap textures for animation or slideshows, set `Sprite3D.texture`,
+`Decal.texture_albedo`, a material's `albedo_texture`, or a shader uniform.
+
 ## Not allowed (the script is rejected before it loads)
 
 `OS`, `FileAccess`, `DirAccess`, `ResourceLoader`, networking classes, `Engine`, `ClassDB`,
