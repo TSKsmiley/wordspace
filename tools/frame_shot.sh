@@ -14,6 +14,8 @@
 # pwcap 2 or newer, which pauses the stream and waits before disconnecting, and it only ever stops
 # it with SIGINT (never SIGKILL, never by ending the ssh session). gamescope only sends frames while
 # something draws: with nothing on screen or the headset in standby, this fails with "no frames".
+# In SteamVR's own home gamescope draws nothing either (2026-12-20: 0 frames with the headset worn);
+# with Wordspace running it does (its flat window).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 HOST=frame
@@ -65,7 +67,7 @@ if [ $MODE = stop ]; then
 		# ffmpeg still waiting to open the fifo (no frames ever came): give it end-of-file.
 		pgrep -f "[f]fmpeg-wordspace-rec" >/dev/null && [ -p /tmp/wordspace-pwcap.fifo ] && timeout 5 sh -c ": >/tmp/wordspace-pwcap.fifo"
 		F=$(cat /tmp/wordspace-rec.path 2>/dev/null); rm -f /tmp/wordspace-rec.path /tmp/wordspace-pwcap.fifo
-		if [ -n "$F" ] && [ ! -s "$F" ]; then rm -f "$F"; echo "no frames were recorded (nothing drawing, or the headset in standby)" >&2; F=""; fi
+		if [ -n "$F" ] && { [ ! -s "$F" ] || grep -q "stopped after 0 frames" /tmp/wordspace-pwcap.err 2>/dev/null; }; then rm -f "$F"; echo "no frames were recorded (nothing drawing, or the headset in standby)" >&2; F=""; fi
 		echo "$F"')
 	[ -n "$F" ] || exit 1
 	echo "$HOST:$F"
@@ -122,7 +124,7 @@ video | start)
 		for _ in \$(seq 20); do pgrep -f "[f]fmpeg-wordspace-rec" >/dev/null || break; sleep 0.5; done
 		pgrep -f "[f]fmpeg-wordspace-rec" >/dev/null && timeout 5 sh -c ": >/tmp/wordspace-pwcap.fifo"
 		rm -f /tmp/wordspace-rec.path /tmp/wordspace-pwcap.fifo
-		[ -s "\$F" ] || { rm -f "\$F"; echo "no frames were recorded (nothing drawing, or the headset in standby) \$(tail -3 ffmpeg.log)" >&2; exit 1; }
+		{ [ -s "\$F" ] && ! grep -q "stopped after 0 frames" /tmp/wordspace-pwcap.err; } || { rm -f "\$F"; echo "no frames were recorded (nothing drawing, or the headset in standby) \$(tail -3 ffmpeg.log)" >&2; exit 1; }
 	fi ;;
 esac
 EOF
