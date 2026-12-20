@@ -10,6 +10,13 @@
 # headset in standby, this fails with "no frames". Which picture gamescope carries while a VR app runs
 # (the in-headset view or only the flat Steam UI) still needs checking with the headset worn.
 set -uo pipefail
+# DISABLED: on 2026-12-20 stopping a pwcap capture crashed gamescope on the Frame (pipewire.cpp:54
+# destroy_buffer assert when the capture disconnected), taking SteamVR and Wordspace down with it.
+# Off until pwcap stops gracefully (pause the stream, let gamescope finish its copy, then disconnect).
+if [ "${WORDSPACE_ALLOW_PWCAP:-0}" != 1 ]; then
+	echo "frame_shot.sh is disabled: stopping the capture crashed gamescope on the headset (issue #62)" >&2
+	exit 3
+fi
 HOST=frame
 OUT=/tmp/frame-shots
 VIDEO=0
