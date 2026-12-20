@@ -688,9 +688,6 @@ json PerfMonitor::report(double p_seconds, int p_top) const {
 		hints.push_back("GPU-bound." + (list.empty() ? std::string() : " Heaviest geometry: " + list + ".") +
 				" Hide a suspect (set_properties visible=false) and measure with fresh=true to see what it costs.");
 	}
-	if (s.xr && s.foveation && s.foveation() == "off" && kind == "gpu") {
-		hints.push_back("Foveated rendering is off: set_graphics_quality foveation=eye renders the periphery lighter, which the user can't see.");
-	}
 	if (s.quality && s.quality() == "max" && kind == "gpu") {
 		hints.push_back("Graphics quality is max: set_graphics_quality balanced or performance as a last step.");
 	}
