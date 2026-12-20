@@ -6,6 +6,7 @@
 #include <godot_cpp/classes/light3d.hpp>
 #include <godot_cpp/core/object.hpp>
 
+#include <godot_cpp/classes/array_mesh.hpp>
 #include <godot_cpp/classes/box_mesh.hpp>
 #include <godot_cpp/classes/cylinder_mesh.hpp>
 #include <godot_cpp/classes/torus_mesh.hpp>
@@ -342,13 +343,14 @@ void Tutorial::build_talk_hints() {
 	}
 }
 
-MeshInstance3D *Tutorial::find_button(Node3D *p_hand, bool p_left) {
+MeshInstance3D *Tutorial::find_button(Node3D *p_hand, bool p_left, bool &r_model_loaded) {
 	// The runtime's controller model (XR_EXT_render_model) is a glTF scene under
 	// the hand; its parts are named by the vendor. Look for the B (right) or Y
 	// (left) button by name: "b_button", "button_b", "ButtonB", "y", ...
 	if (!p_hand) {
 		return nullptr;
 	}
+	r_model_loaded = false;
 	Node *model = p_hand->find_child("ControllerModel", false, false);
 	if (!model || model->get_child_count() == 0) {
 		return nullptr;
@@ -364,6 +366,9 @@ MeshInstance3D *Tutorial::find_button(Node3D *p_hand, bool p_left) {
 			stack.push_back(n->get_child(i));
 		}
 		names.push_back(n->get_name());
+		if (Object::cast_to<MeshInstance3D>(n)) {
+			r_model_loaded = true; // the runtime's model has its parts now
+		}
 		// Split "ButtonB" / "button_b" / "b-button" into lowercase words.
 		String name = n->get_name();
 		String spaced;
@@ -397,17 +402,46 @@ MeshInstance3D *Tutorial::find_button(Node3D *p_hand, bool p_left) {
 		logged_model_parts = true;
 		UtilityFunctions::print("[tutorial] controller model parts: " + String(", ").join(names));
 	}
-	UtilityFunctions::print(found ? vformat("[tutorial] %s button found in the controller model: %s", want.to_upper(), found->get_name())
-								  : vformat("[tutorial] no %s button in the controller model; showing a glowing dot instead", want.to_upper()));
-	if (!found) {
-		return nullptr;
-	}
 	return found;
 }
 
 void Tutorial::update_talk_hints(double p_delta) {
 	const Step &s = steps()[step];
 	bool show = (links.xr || force_talk_hint) && !done_flash && (std::string(s.id) == "hello" || std::string(s.id) == "talk");
+	// Find each controller's own B/Y part. The runtime's model can load late, and
+	// can be replaced, so keep looking once a second while the hint is up.
+	for (TalkHint &h : talk_hints) {
+		if (h.button && ObjectDB::get_instance(h.button_id) != h.button) {
+			h.button = nullptr; // the model was replaced: look again
+		}
+		if (!show || h.button || t < h.next_search) {
+			continue;
+		}
+		h.next_search = t + 1.0;
+		bool loaded = false;
+		const char *want = h.left ? "Y" : "B";
+		h.button = find_button(h.hand, h.left, loaded);
+		if (h.button) {
+			h.button_id = h.button->get_instance_id();
+			h.button->set_material_overlay(button_glow);
+			h.absent = false;
+			UtilityFunctions::print(vformat("[tutorial] %s button found in the controller model: %s", want, h.button->get_name()));
+		} else if (loaded && !h.absent) {
+			// A controller without that button (the Steam Frame's left one has a
+			// d-pad; A, B, X and Y are all on the right): no hint pointing at nothing.
+			h.absent = true;
+			UtilityFunctions::print(vformat("[tutorial] the %s controller has no %s button; no hint on it", h.left ? "left" : "right", want));
+		} else if (!loaded && !h.logged) {
+			UtilityFunctions::print(vformat("[tutorial] no controller model on the %s hand yet; a glowing dot marks the %s button", h.left ? "left" : "right", want));
+		}
+		h.logged = true;
+	}
+	// If no controller shows its button (no model, or none matched), keep the
+	// guessed dots rather than hiding every hint.
+	bool any_found = false;
+	for (const TalkHint &h : talk_hints) {
+		any_found = any_found || h.button;
+	}
 	for (size_t i = 0; i < talk_hints.size(); i++) {
 		TalkHint &h = talk_hints[i];
 		// On flatscreen (tests) both controllers sit in one spot: show one.
@@ -415,6 +449,7 @@ void Tutorial::update_talk_hints(double p_delta) {
 		if (vis && !h.root->is_visible()) {
 			h.settled = false;
 		}
+		vis = vis && !(h.absent && any_found);
 		h.root->set_visible(vis);
 		if (!vis && h.button && ObjectDB::get_instance(h.button_id) == h.button) {
 			h.button->set_material_overlay(Ref<Material>());
@@ -433,22 +468,17 @@ void Tutorial::update_talk_hints(double p_delta) {
 		if (!h.root->is_visible_in_tree()) {
 			continue;
 		}
-		if (h.button && ObjectDB::get_instance(h.button_id) != h.button) {
-			h.button = nullptr; // the model was replaced: look again
-		}
-		if (!h.button && t >= h.next_search) {
-			h.next_search = t + 1.0; // the runtime's model can load late
-			h.button = find_button(h.hand, h.left);
-			if (h.button) {
-				h.button_id = h.button->get_instance_id();
-				h.button->set_material_overlay(button_glow);
-			}
-		}
 		h.dot->set_visible(h.button == nullptr);
 
-		// Where the label wants to be: above the controller and out to its side.
+		// The line starts at the real button (the centre of its mesh), not at the
+		// guessed spot: on the Steam Frame B sits ~3.5 cm from the guess.
 		Transform3D bx = h.root->get_global_transform();
 		Vector3 from = bx.origin;
+		if (h.button && h.button->get_mesh().is_valid()) {
+			from = h.button->get_global_transform().xform(h.button->get_aabb().get_center());
+		}
+		h.anchor = from;
+		// Where the label wants to be: above the controller and out to its side.
 		Vector3 side = bx.basis.get_column(0);
 		side.y = 0;
 		side = side.length() > 0.01 ? side.normalized() : Vector3(1, 0, 0);
@@ -486,7 +516,9 @@ void Tutorial::update_talk_hints(double p_delta) {
 		Vector3 x = y.cross(std::abs(y.y) < 0.9 ? Vector3(0, 1, 0) : Vector3(1, 0, 0)).normalized();
 		Vector3 z = x.cross(y);
 		const double r = 0.0006;
-		h.line->set_global_transform(Transform3D(Basis(x * r, y * len, z * r).transposed(), start + y * (len / 2)));
+		// Basis(a, b, c) takes the columns: the cylinder's own Y runs along the line.
+		// (Transposing this drew a long upright stick through the label instead.)
+		h.line->set_global_transform(Transform3D(Basis(x * r, y * len, z * r), start + y * (len / 2)));
 		h.line->set_visible(true);
 	}
 }
@@ -868,7 +900,26 @@ json Tutorial::state() const {
 			const TalkHint &h = talk_hints.back();
 			j["talk_button"] = h.button ? to_std(String(h.button->get_name())) : std::string();
 			j["talk_dot"] = h.dot->is_visible();
+			if (h.line->is_visible()) {
+				// How far the line's two ends are from the button and from the label's bottom.
+				Transform3D lx = h.line->get_global_transform();
+				Vector3 half = lx.basis.get_column(1) * 0.5;
+				j["talk_line_top_error"] = (lx.origin + half).distance_to(h.pos - Vector3(0, 0.0118, 0));
+				j["talk_line_bottom_error"] = (lx.origin - half).distance_to(h.anchor);
+			}
+			if (h.button) {
+				// How far the line starts from the glowing button's centre.
+				Vector3 c = h.button->get_global_transform().xform(h.button->get_aabb().get_center());
+				j["talk_anchor_error"] = h.anchor.distance_to(c);
+			}
 		}
+		json absent = json::array();
+		for (const TalkHint &h : talk_hints) {
+			if (h.absent) {
+				absent.push_back(h.left ? "left" : "right");
+			}
+		}
+		j["talk_absent"] = absent;
 		Vector3 p = panel->get_global_position();
 		j["panel_position"] = { p.x, p.y, p.z };
 	}
@@ -894,24 +945,43 @@ ToolResult Tutorial::test_tool(const json &p_args) {
 		next_at = t;
 		done_at = t - MAX_WAIT - 1.0;
 	} else if (action == "fake_controller_model") {
-		// A stand-in for the runtime's model on the right hand, with a B button part.
-		if (links.right_hand && !links.right_hand->find_child("ControllerModel", false, false)) {
+		// Stand-ins for the runtime's models, shaped like the Steam Frame's: the
+		// right controller has A, B, X and Y; the left one has a d-pad and no Y.
+		auto fake = [](Node3D *p_hand, const char *p_root, std::vector<std::pair<const char *, Vector3>> p_parts) {
+			if (!p_hand || p_hand->find_child("ControllerModel", false, false)) {
+				return;
+			}
 			Node3D *m = memnew(Node3D);
 			m->set_name("ControllerModel");
-			links.right_hand->add_child(m);
+			p_hand->add_child(m);
 			Node3D *root = memnew(Node3D);
-			root->set_name("Controller_R");
+			root->set_name(p_root);
 			m->add_child(root);
-			MeshInstance3D *b = memnew(MeshInstance3D);
-			b->set_name("ButtonB");
-			Ref<SphereMesh> sm;
-			sm.instantiate();
-			sm->set_radius(0.006);
-			sm->set_height(0.006);
-			b->set_mesh(sm);
-			b->set_position(Vector3(0.0, 0.02, 0.05));
-			root->add_child(b);
-		}
+			for (auto &part : p_parts) {
+				// Like the real model: every part sits at the model's origin and
+				// its vertices say where it is.
+				MeshInstance3D *b = memnew(MeshInstance3D);
+				b->set_name(part.first);
+				Ref<SphereMesh> sm;
+				sm.instantiate();
+				sm->set_radius(0.006);
+				sm->set_height(0.006);
+				Ref<ArrayMesh> am;
+				am.instantiate();
+				Array arrays = sm->get_mesh_arrays();
+				PackedVector3Array v = arrays[Mesh::ARRAY_VERTEX];
+				for (int64_t i = 0; i < v.size(); i++) {
+					v.set(i, v[i] + part.second);
+				}
+				arrays[Mesh::ARRAY_VERTEX] = v;
+				am->add_surface_from_arrays(Mesh::PRIMITIVE_TRIANGLES, arrays);
+				b->set_mesh(am);
+				root->add_child(b);
+			}
+		};
+		// Measured on the Frame (2026-12-20), in the aim pose: B at (0.025, 0.003, 0.03).
+		fake(links.right_hand, "frame_controller_right", { { "body", Vector3(0, -0.01, 0.06) }, { "button_b", Vector3(0.025, 0.003, 0.03) }, { "button_y", Vector3(0.016, 0.005, 0.023) } });
+		fake(links.left_hand, "frame_controller_left", { { "body", Vector3(0, -0.01, 0.06) }, { "dpad", Vector3(-0.02, 0.004, 0.03) } });
 	} else if (action == "show_talk_hint") {
 		force_talk_hint = p_args.value("on", true);
 		update_talk_hints(0.0);

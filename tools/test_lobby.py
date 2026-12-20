@@ -208,8 +208,15 @@ try:
         time.sleep(1.0)
         screenshot("talk_hint.jpg", **{"from": "custom", "position": [rh[0] + 0.06, rh[1] + 0.12, rh[2] + 0.26], "look_at": [rh[0] + 0.03, rh[1] + 0.06, rh[2] + 0.04]})
     tut("fake_controller_model")
-    t = wait_for(lambda: (lambda x: x if x.get("talk_button") else None)(tut()), 2.5)
-    check(t and t["talk_button"] == "ButtonB" and not t["talk_dot"], "the controller model's own B button glows instead", tut())
+    t = wait_for(lambda: (lambda x: x if x.get("talk_button") and x.get("talk_absent") else None)(tut()), 2.5)
+    check(t and t["talk_button"] == "button_b" and not t["talk_dot"], "the controller model's own B button glows instead", tut())
+    check(t and t.get("talk_anchor_error", 1) < 0.005, "the hint's line starts at the real B button, not the guessed spot", t)
+    check(t and t.get("talk_line_top_error", 1) < 0.002 and t.get("talk_line_bottom_error", 1) < 0.015,
+          "the line runs from the button to the bottom of the label", t)
+    check(t and t["talk_absent"] == ["left"], "no hint on a controller without the button (the Frame's left one has no Y)", t)
+    if rh:
+        time.sleep(0.6)
+        screenshot("talk_hint_model.jpg", **{"from": "custom", "position": [rh[0] + 0.06, rh[1] + 0.12, rh[2] + 0.26], "look_at": [rh[0] + 0.03, rh[1] + 0.06, rh[2] + 0.04]})
     objs, _ = tool("list_objects")
     check(objs == [], "the tutorial starts in an empty world", objs)
     # narration: a Voice button on the panel turns reading the steps aloud off and on

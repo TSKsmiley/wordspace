@@ -123,13 +123,16 @@ private:
 		Vector3 pos, vel;
 		bool settled = false;
 		bool left = false;
+		bool absent = false; // the controller model has loaded and has no such button (the Steam Frame's left controller has no Y)
+		bool logged = false;
+		Vector3 anchor; // where the line starts: the button's centre, or the guessed spot
 	};
 	std::vector<TalkHint> talk_hints;
 	godot::Ref<godot::StandardMaterial3D> hint_mat;
 	godot::Ref<godot::StandardMaterial3D> glow_mat;
 	godot::Ref<godot::StandardMaterial3D> button_glow;
 	bool logged_model_parts = false;
-	godot::MeshInstance3D *find_button(Node3D *p_hand, bool p_left);
+	godot::MeshInstance3D *find_button(Node3D *p_hand, bool p_left, bool &r_model_loaded);
 	bool force_talk_hint = false; // test tool: show the hint on flatscreen too
 	bool requested = false; // the user said something this turn
 	int step = 0;
