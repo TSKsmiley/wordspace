@@ -94,7 +94,7 @@ void on_signal(void *data, int) {
 
 void on_tick(void *data, uint64_t) {
 	Cap &c = *static_cast<Cap *>(data);
-	if (c.stop_stage != 0 || !c.have_frame) {
+	if (c.stop_stage != 0) {
 		return;
 	}
 	if (c.out_fd < 0) {
@@ -106,6 +106,9 @@ void on_tick(void *data, uint64_t) {
 		}
 		fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
 		c.out_fd = fd;
+	}
+	if (!c.have_frame) {
+		return;
 	}
 	const uint8_t *p = c.frame.data();
 	size_t left = c.frame.size();
@@ -256,6 +259,14 @@ int main(int argc, char **argv) {
 		return 1;
 	}
 	pw_main_loop_run(c.loop);
+
+	if (c.out_fd < 0 && c.out_path) {
+		// Nobody opened the fifo while we ran: a reader waiting to open it now gets end-of-file.
+		c.out_fd = open(c.out_path, O_WRONLY | O_NONBLOCK | O_CLOEXEC);
+	}
+	if (c.out_fd >= 0 && c.out_fd != STDOUT_FILENO) {
+		close(c.out_fd);
+	}
 
 	pw_stream_destroy(c.stream);
 	pw_main_loop_destroy(c.loop);

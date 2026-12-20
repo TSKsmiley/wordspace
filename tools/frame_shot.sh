@@ -60,9 +60,14 @@ if [ $MODE = stop ]; then
 	# SIGINT to pwcap only: it pauses, disconnects and exits; ffmpeg then reaches the end of its
 	# input and finishes the file. Never stop ffmpeg first.
 	F=$(ssh "$HOST" 'pkill -INT -f "^[^ ]*wordspace-pwcap " || echo "no capture was running" >&2
+		for _ in $(seq 20); do pgrep -f "^[^ ]*wordspace-pwcap " >/dev/null || break; sleep 0.5; done
 		for _ in $(seq 40); do pgrep -f "[f]fmpeg-wordspace-rec" >/dev/null || break; sleep 0.5; done
-		ls -t ~/wordspace/recordings/rec-*.mp4 2>/dev/null | head -1')
-	[ -n "$F" ] || { echo "no recording found" >&2; exit 1; }
+		# ffmpeg still waiting to open the fifo (no frames ever came): give it end-of-file.
+		pgrep -f "[f]fmpeg-wordspace-rec" >/dev/null && [ -p /tmp/wordspace-pwcap.fifo ] && timeout 5 sh -c ": >/tmp/wordspace-pwcap.fifo"
+		F=$(cat /tmp/wordspace-rec.path 2>/dev/null); rm -f /tmp/wordspace-rec.path /tmp/wordspace-pwcap.fifo
+		if [ -n "$F" ] && [ ! -s "$F" ]; then rm -f "$F"; echo "no frames were recorded (nothing drawing, or the headset in standby)" >&2; F=""; fi
+		echo "$F"')
+	[ -n "$F" ] || exit 1
 	echo "$HOST:$F"
 	if [ $FETCH = 1 ]; then scp -q "$HOST:$F" "$OUT/" && echo "$OUT/$(basename "$F")"; fi
 	exit 0
@@ -97,6 +102,7 @@ video | start)
 	# so the ssh session ending never stops them; only --stop (SIGINT) or --frames does.
 	FPS=30
 	F=\$HOME/wordspace/recordings/rec-\$(date +%Y%m%d-%H%M%S).mp4
+	echo "\$F" >/tmp/wordspace-rec.path
 	mkfifo /tmp/wordspace-pwcap.fifo
 	FRAMES=""
 	[ "$MODE" = video ] && FRAMES="--frames \$(( $VIDEO * FPS ))"
@@ -105,6 +111,8 @@ video | start)
 	SIZE=\$(sed -n 's/^size \([0-9]*x[0-9]*\).*/\1/p' /tmp/wordspace-pwcap.err | head -1)
 	if [ -z "\$SIZE" ]; then
 		pkill -INT -f "^[^ ]*wordspace-pwcap "
+		for _ in \$(seq 20); do pgrep -f "^[^ ]*wordspace-pwcap " >/dev/null || break; sleep 0.5; done
+		rm -f /tmp/wordspace-rec.path /tmp/wordspace-pwcap.fifo
 		echo "pwcap got no stream: \$(tr '\n' ' ' </tmp/wordspace-pwcap.err)" >&2; exit 1
 	fi
 	setsid nohup bash -c "exec -a ffmpeg-wordspace-rec ffmpeg -y -loglevel error -f rawvideo -pix_fmt bgr0 -s \$SIZE -r \$FPS -i /tmp/wordspace-pwcap.fifo -c:v libx264 -preset ultrafast -pix_fmt yuv420p \$F" >ffmpeg.log 2>&1 </dev/null &
@@ -112,7 +120,9 @@ video | start)
 		for _ in \$(seq \$(( ($VIDEO + 10) * 2 ))); do pgrep -f "^[^ ]*wordspace-pwcap " >/dev/null || break; sleep 0.5; done
 		pkill -INT -f "^[^ ]*wordspace-pwcap " 2>/dev/null
 		for _ in \$(seq 20); do pgrep -f "[f]fmpeg-wordspace-rec" >/dev/null || break; sleep 0.5; done
-		[ -s "\$F" ] || { echo "recording failed: \$(tail -3 ffmpeg.log)" >&2; exit 1; }
+		pgrep -f "[f]fmpeg-wordspace-rec" >/dev/null && timeout 5 sh -c ": >/tmp/wordspace-pwcap.fifo"
+		rm -f /tmp/wordspace-rec.path /tmp/wordspace-pwcap.fifo
+		[ -s "\$F" ] || { rm -f "\$F"; echo "no frames were recorded (nothing drawing, or the headset in standby) \$(tail -3 ffmpeg.log)" >&2; exit 1; }
 	fi ;;
 esac
 EOF
@@ -122,9 +132,8 @@ shot)
 	F="$OUT/frame-$(date +%Y%m%d-%H%M%S).jpg"
 	scp -q "$HOST:/tmp/wordspace-shot.jpg" "$F" && echo "$F" ;;
 video)
-	R=$(ssh "$HOST" 'ls -t ~/wordspace/recordings/rec-*.mp4 | head -1')
+	R=$(ssh "$HOST" 'ls -t ~/wordspace/recordings/rec-*.mp4 | head -1') # the one just made (checked above)
 	scp -q "$HOST:$R" "$OUT/" && echo "$OUT/$(basename "$R")" ;;
 start)
-	sleep 1
-	echo "recording on $HOST: $(ssh "$HOST" 'ls -t ~/wordspace/recordings/rec-*.mp4 | head -1') (stop with tools/frame_shot.sh --stop)" ;;
+	echo "recording on $HOST: $(ssh "$HOST" 'cat /tmp/wordspace-rec.path') (stop with tools/frame_shot.sh --stop)" ;;
 esac
