@@ -238,7 +238,7 @@ tools/frame_mcp.sh get_scene_tree '{"max_depth":2}'   # call any of the app's to
 tools/frame_mcp.sh capture_view              # a picture from the user's eyes (saved, path printed)
 tools/frame_mcp.sh dev_device_info           # OpenXR runtime, refresh rates, foveation/eye tracking, controller
                                              # profiles and model part names, GPU, machine (dev mode only)
-tools/frame_shot.sh [--video 5]              # what the compositor shows (gamescope's PipeWire node), as JPEG or MP4
+tools/frame_shot.sh [--video 5]              # DISABLED (issue #62): what the compositor shows, as JPEG or MP4
 tools/frame_smoke.sh [--claude]              # after a deploy: start the app, check version, XR, errors, pictures; quit
 tools/run_tests.sh /path/to/godot [suite...] # every headless suite in a row, with a summary
 ```

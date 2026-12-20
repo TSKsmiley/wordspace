@@ -147,9 +147,12 @@ void Graphics::setup(Viewport *p_viewport, Environment *p_env, DirectionalLight3
 	apply(l, user_chose ? "--graphics" : "automatic");
 
 	if (xr) {
-		// 0.2.1 warped the view on the Frame (subsampled images + subpasses, see
-		// set_foveation and apply_screen_aa). Falls back to fixed without eye tracking.
-		Foveation f = FOVEATION_EYE;
+		// Off by default. Measured on the Steam Frame (0.4.1, 2026-12-20): the app holds
+		// 72 fps without it, and eye foveation cost GPU time (8.0-8.5 ms, 59-62% busy)
+		// instead of saving it (3.5-6.2 ms, 27-46% busy off), because on Godot 4.8 +
+		// Turnip it needs FXAA and no render subpasses (see apply_screen_aa). Opt in
+		// with --foveation=eye|fixed or set_graphics_quality.
+		Foveation f = FOVEATION_OFF;
 		bool flag = !p_foveation.is_empty() && parse_foveation(std::string(p_foveation.utf8().get_data()), f);
 		set_foveation(f, flag ? "--foveation" : "automatic");
 	}
