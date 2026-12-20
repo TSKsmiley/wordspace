@@ -15,7 +15,8 @@
 # it with SIGINT (never SIGKILL, never by ending the ssh session). gamescope only sends frames while
 # something draws: with nothing on screen or the headset in standby, this fails with "no frames".
 # In SteamVR's own home gamescope draws nothing either (2026-12-20: 0 frames with the headset worn);
-# with Wordspace running it does (its flat window).
+# with Wordspace running it does (its flat window; headset builds that start it minimised need
+# --show-window). Verified 2026-12-20 on the Frame: 11 graceful stops under real frame flow, no crash.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 HOST=frame
@@ -38,12 +39,6 @@ while [ $# -gt 0 ]; do
 	shift
 done
 mkdir -p "$OUT"
-# Until the graceful pwcap has been stopped many times on the headset without trouble (issue #62),
-# captures need WORDSPACE_ALLOW_PWCAP=1, and only with nobody wearing the headset.
-if [ "$MODE" != install ] && [ "${WORDSPACE_ALLOW_PWCAP:-0}" != 1 ]; then
-	echo "frame_shot.sh captures are on hold until the safe-stop test passes on the headset (issue #62)" >&2
-	exit 3
-fi
 PW='~/.local/bin/wordspace-pwcap'
 
 if [ $MODE = install ]; then
