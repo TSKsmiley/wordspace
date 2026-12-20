@@ -18,6 +18,8 @@
 #include <godot_cpp/classes/input_event_mouse_motion.hpp>
 #include <godot_cpp/classes/label.hpp>
 #include <godot_cpp/classes/json.hpp>
+#include <godot_cpp/classes/mesh.hpp>
+#include <godot_cpp/classes/texture2d.hpp>
 #include <godot_cpp/classes/mesh_instance3d.hpp>
 #include <godot_cpp/classes/os.hpp>
 #include <godot_cpp/classes/physics_direct_space_state3d.hpp>
@@ -43,6 +45,7 @@
 #include <godot_cpp/core/class_db.hpp>
 #include <godot_cpp/variant/utility_functions.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 using nlohmann::json;
@@ -648,7 +651,9 @@ void Wordspace::build_rig() {
 		Ref<StandardMaterial3D> body_mat;
 		body_mat.instantiate();
 		body_mat->set_albedo(Color(0.16, 0.17, 0.2));
-		body_mat->set_roughness(0.5);
+		body_mat->set_roughness(0.9); // matte plastic: a shiny controller glares in the headset
+		body_mat->set_metallic(0.0);
+		body_mat->set_specular(0.25);
 		Node3D *body = memnew(Node3D);
 		body->set_name("ControllerStandIn");
 		c->add_child(body);
@@ -1633,6 +1638,38 @@ json Wordspace::device_report() {
 	return wordspace::device_info(in);
 }
 
+namespace {
+// The runtime's controller models (glTF) come with glossy, sometimes metallic
+// materials that look far too shiny under our sky reflections. Give every surface a
+// matte copy of its material once; meshes are marked so each is done only once,
+// and models that load later are picked up on the next pass.
+void make_controller_matte(Node *p_node) {
+	if (MeshInstance3D *mi = Object::cast_to<MeshInstance3D>(p_node)) {
+		Ref<Mesh> mesh = mi->get_mesh();
+		if (mesh.is_valid() && !mi->has_meta("wordspace_matte")) {
+			mi->set_meta("wordspace_matte", true);
+			for (int s = 0; s < mesh->get_surface_count(); s++) {
+				Ref<BaseMaterial3D> src = mi->get_active_material(s);
+				if (src.is_null()) {
+					continue;
+				}
+				Ref<BaseMaterial3D> m = src->duplicate();
+				m->set_roughness(std::max(m->get_roughness(), 0.85f));
+				m->set_metallic(std::min(m->get_metallic(), 0.1f));
+				m->set_specular(std::min(m->get_specular(), 0.25f));
+				m->set_feature(BaseMaterial3D::FEATURE_CLEARCOAT, false);
+				m->set_texture(BaseMaterial3D::TEXTURE_ROUGHNESS, Ref<Texture2D>());
+				m->set_texture(BaseMaterial3D::TEXTURE_METALLIC, Ref<Texture2D>());
+				mi->set_surface_override_material(s, m);
+			}
+		}
+	}
+	for (int i = 0; i < p_node->get_child_count(); i++) {
+		make_controller_matte(p_node->get_child(i));
+	}
+}
+} // namespace
+
 void Wordspace::update_controller_models() {
 	// Dev mode: once the runtime has had time to hand over controller models, log what the
 	// hardware is (tools/frame_logs.sh shows it), so threads don't have to guess part names.
@@ -1665,6 +1702,12 @@ void Wordspace::update_controller_models() {
 				UtilityFunctions::print(vformat("[controllers] %s: showing the runtime's controller model (%s, %d node%s)",
 						i == 0 ? "left" : "right", path, n, n == 1 ? "" : "s"));
 			}
+		}
+	}
+	if (uptime >= controller_matte_timer) {
+		controller_matte_timer = uptime + 1.0;
+		for (Node3D *m : render_model_managers) {
+			make_controller_matte(m);
 		}
 	}
 }
