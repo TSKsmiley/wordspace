@@ -12,6 +12,10 @@ ssh "$HOST" 'mkdir -p ~/wordspace ~/.local/share/godot/app_userdata/Wordspace/mo
 rsync -avL --progress build-frame/ "$HOST":~/wordspace/
 # The launcher Steam's non-Steam game entry runs (logs go to ~/wordspace/logs/)
 rsync -av tools/frame_launch.sh "$HOST":~/wordspace/launch.sh
+# SteamVR app manifest, so SteamVR knows the shortcut is a VR app (no floating desktop-game panel)
+rsync -av tools/frame_vr_manifest.vrmanifest "$HOST":~/wordspace/wordspace.vrmanifest
+rsync -av tools/frame_vr_manifest.sh "$HOST":~/wordspace/frame_vr_manifest.sh
+ssh "$HOST" 'XDG_RUNTIME_DIR=/run/user/$(id -u) ~/wordspace/frame_vr_manifest.sh'
 
 # Speech model: base.en runs well on the headset's CPU (small.en too, if present, but slower)
 rsync -avL --progress game/models/ggml-base.en.bin "$HOST":.local/share/godot/app_userdata/Wordspace/models/

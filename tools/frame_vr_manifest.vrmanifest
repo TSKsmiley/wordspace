@@ -1,0 +1,19 @@
+{
+	"source": "wordspace",
+	"applications": [
+		{
+			"app_key": "steam.app.2157832805",
+			"launch_type": "binary",
+			"binary_path_linux_arm": "/home/steamos/wordspace/launch.sh",
+			"working_directory": "/home/steamos/wordspace",
+			"is_dashboard_overlay": false,
+			"is_openxr": 1,
+			"strings": {
+				"en_us": {
+					"name": "Wordspace",
+					"description": "Build worlds with your voice"
+				}
+			}
+		}
+	]
+}
