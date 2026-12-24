@@ -280,9 +280,11 @@ func _tick(delta):
           "undo restores a material edited in place", [floor0, floor1])
 
     # git history of the world folder
-    time.sleep(1.0)
-    gl = subprocess.run(["git", "-C", world, "log", "--oneline"], capture_output=True, text=True).stdout
-    check("turn A" in gl and "undo" in gl, "world folder has git history", gl)
+    def git_log():
+        return subprocess.run(["git", "-C", world, "log", "--oneline"], capture_output=True, text=True).stdout
+
+    # Commits run in the background, so give a slow machine time to catch up.
+    check(wait_for(lambda: "turn A" in git_log() and "undo" in git_log(), 10), "world folder has git history", git_log())
 
     # --- controller input (flatscreen: both hands are the crosshair at the camera) ---
     # The camera starts at (0, 1.6, 0) looking down -Z.

@@ -1715,7 +1715,9 @@ void BehaviorHost::git_worker() {
 			git_queue.pop_front();
 		}
 		run_program({ "git", "-C", world_abs, "add", "-A" });
-		run_program({ "git", "-C", world_abs, "commit", "-q", "-m", msg });
+		// --allow-empty: when git lags behind, an earlier commit has already swept up this turn's
+		// files, and the turn would be missing from the history.
+		run_program({ "git", "-C", world_abs, "commit", "-q", "--allow-empty", "-m", msg });
 	}
 }
 
