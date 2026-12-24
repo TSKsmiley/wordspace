@@ -5,6 +5,7 @@
 #pragma once
 
 #include "behavior_host.h"
+#include "claude_model.h"
 #include "claude_session.h"
 #include "lobby.h"
 #include "mcp_server.h"
@@ -22,6 +23,8 @@
 
 #include <deque>
 #include <memory>
+#include <thread>
+#include <vector>
 
 #include <godot_cpp/classes/input_event.hpp>
 #include <godot_cpp/classes/label3d.hpp>
@@ -64,7 +67,9 @@ private:
 	void build_rig();
 	void build_world();
 	void start_mcp();
-	void start_claude();
+	bool start_claude();
+	void restart_claude(); // e.g. on another model; what the old session was doing is lost
+	String choose_claude_model(const String &p_alias); // from the lobby; saved; returns what to tell the user
 	void poll_claude();
 	void set_status(const String &p_text);
 	// Claude's reply text: spoken aloud and shown on the left wrist.
@@ -127,6 +132,7 @@ private:
 
 	int mcp_port = 7878;
 	String claude_path = "claude";
+	String claude_model = "default"; // a claude_model.h alias, or a full id from --claude-model=
 	bool xr_active = false;
 	int next_object_id = 1;
 
@@ -248,7 +254,8 @@ private:
 	void on_xr_refresh_rate(double p_rate);
 	void log_perf();
 	wordspace::RoomTools room; // passthrough, ruler, room modelling (room_tools.h)
-	wordspace::ClaudeSession claude;
+	std::unique_ptr<wordspace::ClaudeSession> claude = std::make_unique<wordspace::ClaudeSession>();
+	std::vector<std::thread> old_claudes; // replaced sessions shutting down off the main thread
 	wordspace::Lobby lobby; // start screen: continue, new, tutorial, exit (lobby.h)
 	wordspace::Tutorial tutorial; // guided first steps (tutorial.h)
 	bool test_tools = false;

@@ -22,7 +22,9 @@ public:
 	// args: everything after the program name. Returns false and fills error on failure.
 	bool start(const std::string &program, const std::vector<std::string> &args,
 			const std::string &working_dir, std::string &error);
-	void stop();
+	// Closes stdin and waits up to a second for a clean end; p_now ends it right away
+	// (whatever it was doing is lost). Blocks until the process is gone.
+	void stop(bool p_now = false);
 	bool is_running() const { return running.load(); }
 
 	// Sends one user turn. text is plain text; it is wrapped as a stream-json user message.

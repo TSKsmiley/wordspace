@@ -9,7 +9,7 @@
 set -u
 GODOT=${1:-godot}
 OUT=${OUT:-/tmp/wordspace-test}
-PORT=7878
+PORT=${PORT:-7878}
 cd "$(dirname "$0")/.."
 mkdir -p "$OUT"
 
@@ -94,7 +94,7 @@ rm -rf "$XDG_DATA_HOME"
 WORLD="$XDG_DATA_HOME/godot/app_userdata/Wordspace/worlds/default"
 APP=""
 start_app() { # extra app args
-	setsid "${RUN[@]}" --path game --xr-mode off -- --flat --no-lobby --claude=/bin/false "$@" >>"$OUT/godot.log" 2>&1 &
+	setsid "${RUN[@]}" --path game --xr-mode off -- --flat --no-lobby --port="$PORT" --claude=/bin/false "$@" >>"$OUT/godot.log" 2>&1 &
 	APP=$!
 	# Ready when a tool call gets through the main thread (first frames can be slow
 	# while shaders compile into an empty cache).
@@ -108,7 +108,7 @@ stop_app() { # asks Godot to quit (it autosaves on the way out), waits for it
 	# Signal Godot itself, not the xvfb-run wrapper (that would take the display away mid-save).
 	local exe pid
 	exe=$(readlink -f "$(command -v "$GODOT")")
-	for pid in $(pgrep -f -- "--path game --xr-mode off"); do
+	for pid in $(pgrep -f -- "--path game --xr-mode off.*--port=$PORT( |\$)"); do
 		[ "$(readlink -f /proc/"$pid"/exe 2>/dev/null)" = "$exe" ] && kill -TERM "$pid"
 	done
 	for _ in $(seq 60); do
@@ -116,7 +116,7 @@ stop_app() { # asks Godot to quit (it autosaves on the way out), waits for it
 		sleep 0.25
 	done
 	kill -- -"$APP" 2>/dev/null
-	for pid in $(pgrep -f -- "--path game --xr-mode off"); do kill -9 "$pid" 2>/dev/null; done
+	for pid in $(pgrep -f -- "--path game --xr-mode off.*--port=$PORT( |\$)"); do kill -9 "$pid" 2>/dev/null; done
 	sleep 0.5
 }
 trap 'kill -- -$APP 2>/dev/null; [ -n "$MOCK" ] && kill -- -$MOCK 2>/dev/null' EXIT

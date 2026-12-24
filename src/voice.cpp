@@ -490,6 +490,9 @@ void Wordspace::talk_begin() {
 			String n = objects_root->get_child(i)->get_name();
 			names += to_std_v(n.replace("_", " ").capitalize()) + ", ";
 		}
+		if (lobby.active()) {
+			names = "Claude model: Opus, Sonnet, Haiku, Fable. "; // names whisper would not expect
+		}
 		speech.set_vocabulary(names);
 	}
 	talk_start_usec = demo_mode ? (uint64_t)(uptime * 1e6) : Time::get_singleton()->get_ticks_usec();

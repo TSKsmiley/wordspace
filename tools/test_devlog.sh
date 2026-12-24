@@ -9,7 +9,7 @@
 set -u
 GODOT=${1:-godot}
 OUT=${OUT:-/tmp/wordspace-devlog}
-PORT=7878
+PORT=${PORT:-7878}
 cd "$(dirname "$0")/.."
 if [ ! -f game/.godot/extension_list.cfg ]; then
 	timeout 120 "$GODOT" --headless --path game --import >/dev/null 2>&1
@@ -67,7 +67,7 @@ mcp_ok() { # NAME TOOL JQ-EXPR (on {isError, value}): checks a tool's answer on 
 	fi
 }
 run() { # LOGFILE ARGS... : starts the app in the background, sets APP
-	setsid "$GODOT" --headless --path game --xr-mode off -- --flat --no-lobby --fresh "--claude=$MOCK" "${@:2}" >"$1" 2>&1 &
+	setsid "$GODOT" --headless --path game --xr-mode off -- --flat --no-lobby --fresh --port="$PORT" "--claude=$MOCK" "${@:2}" >"$1" 2>&1 &
 	APP=$!
 }
 newest() { ls "$LOGS"/*.jsonl 2>/dev/null | sort | tail -1; }
@@ -119,7 +119,7 @@ check "engine crash output kept" 'any(.[]; .type == "crash_output")' "$F2"
 
 # 3. Normal mode (no settings): the minimum only, and the crash noticed.
 rm "$OUT/cfg/wordspace/settings.cfg"
-run "$OUT/run3.log" "--say=make a blue cube"
+run "$OUT/run3.log" "--say=make a blue cube" --model=/nonexistent.bin # no speech model: always a warning to keep
 wait_mcp || echo "app did not start"
 mcp_ok "normal mode: dev_device_info refused" dev_device_info '.isError == true'
 mcp_ok "normal mode: test tools refused" test_look '.isError == true'

@@ -89,22 +89,26 @@ bool ClaudeSession::start(const std::string &program, const std::vector<std::str
 	return true;
 }
 
-void ClaudeSession::stop() {
+void ClaudeSession::stop(bool p_now) {
 	if (stdin_fd >= 0) {
 		close(stdin_fd); // EOF ends a stream-json session cleanly
 		stdin_fd = -1;
 	}
-	if (pid > 0) {
-		// Give it a moment, then make sure it is gone.
-		for (int i = 0; i < 20; i++) {
+	auto gone_within = [this](int p_ms) {
+		for (int waited = 0; pid > 0 && waited < p_ms; waited += 50) {
 			if (waitpid(pid, nullptr, WNOHANG) == pid) {
 				pid = -1;
 				break;
 			}
 			usleep(50 * 1000);
 		}
-		if (pid > 0) {
-			kill(pid, SIGTERM);
+		return pid <= 0;
+	};
+	// Give it a moment, then make sure it is gone.
+	if (pid > 0 && (p_now || !gone_within(1000))) {
+		kill(pid, SIGTERM);
+		if (!gone_within(3000)) {
+			kill(pid, SIGKILL);
 			waitpid(pid, nullptr, 0);
 			pid = -1;
 		}

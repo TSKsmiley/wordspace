@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs every headless test suite one after another (most share MCP port 7878) and prints a summary.
+# Runs every headless test suite and prints a summary. JOBS=6 runs up to six at once, each on its own
+# MCP port; the suites that measure frame times (performance, devlog) always run alone, afterwards.
 # Used by CI (.github/workflows/ci.yml) and by threads before merging to master.
 # Needs a built extension in game/bin/ (cmake --build build), godot, curl, jq, python3; xvfb-run
 # for the suites that take screenshots.
@@ -30,7 +31,7 @@ run_suite() {
 	physics) OUT="$OUT/physics" tools/test_physics.sh "$GODOT" ;;
 	performance) OUT="$OUT/performance" tools/test_performance.sh "$GODOT" ;;
 	devlog) OUT="$OUT/devlog" tools/test_devlog.sh "$GODOT" ;;
-	room_tools) OUT="$OUT/room_tools" tools/test_room_tools.sh "$GODOT" ;;
+	room_tools) XDG_DATA_HOME="$OUT/room_tools/userdata" OUT="$OUT/room_tools" tools/test_room_tools.sh "$GODOT" ;;
 	lobby) python3 tools/test_lobby.py --godot "$GODOT" --out "$OUT/lobby" ;;
 	locomotion) python3 tools/test_locomotion.py --godot "$GODOT" ;;
 	voice_menu) python3 tools/test_voice_menu.py --godot "$GODOT" ;;
@@ -46,25 +47,45 @@ if [ ! -f game/.godot/extension_list.cfg ]; then
 	timeout 180 "$GODOT" --headless --path game --import >/dev/null 2>&1
 fi
 
+run_one() { # suite, port: writes $OUT/<suite>.log and $OUT/<suite>.result (exit code, seconds)
+	local start code
+	start=$(date +%s)
+	PORT=$2 timeout 900 bash -c "$(declare -f run_suite); run_suite $1" >"$OUT/$1.log" 2>&1
+	code=$?
+	echo "$code $(( $(date +%s) - start ))" >"$OUT/$1.result"
+}
+
+TOGETHER=() ALONE=()
+for s in "${SUITES[@]}"; do
+	rm -f "$OUT/$s.result"
+	case "$s" in performance | devlog) ALONE+=("$s") ;; *) TOGETHER+=("$s") ;; esac
+done
+stray
+port=7878
+for s in "${TOGETHER[@]}"; do
+	while [ "$(jobs -rp | wc -l)" -ge "${JOBS:-1}" ]; do wait -n; done
+	run_one "$s" $port &
+	port=$((port + 1))
+	sleep 0.3
+done
+wait
+stray
+for s in "${ALONE[@]}"; do run_one "$s" 7878; stray; done
+
 declare -a RESULTS
 FAILED=0
 for s in "${SUITES[@]}"; do
-	stray
-	start=$(date +%s)
 	echo "::group::$s"
-	timeout 900 bash -c "$(declare -f run_suite); run_suite $s" >"$OUT/$s.log" 2>&1
-	code=$?
 	tail -n 40 "$OUT/$s.log"
 	echo "::endgroup::"
-	secs=$(( $(date +%s) - start ))
-	if [ $code -eq 0 ]; then
+	read -r code secs <"$OUT/$s.result"
+	if [ "$code" -eq 0 ]; then
 		RESULTS+=("ok    $s (${secs}s)")
 	else
 		RESULTS+=("FAIL  $s (exit $code, ${secs}s): $(grep -m3 -E '^FAIL|FAIL ' "$OUT/$s.log" | tr '\n' ' ' | cut -c1-300)")
 		FAILED=$((FAILED + 1))
 	fi
 done
-stray
 
 echo
 echo "Test summary (logs in $OUT):"

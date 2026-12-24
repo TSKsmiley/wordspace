@@ -9,7 +9,7 @@
 set -u
 GODOT=${1:-godot}
 OUT=${OUT:-/tmp/wordspace-perf}
-PORT=7878
+PORT=${PORT:-7878}
 cd "$(dirname "$0")/.."
 mkdir -p "$OUT"
 if [ ! -f game/.godot/extension_list.cfg ]; then
@@ -22,7 +22,7 @@ fi
 export XDG_DATA_HOME="$OUT/userdata"
 rm -rf "$XDG_DATA_HOME"
 WORLD="$XDG_DATA_HOME/godot/app_userdata/Wordspace/worlds/default"
-setsid "$GODOT" --headless --path game --xr-mode off -- --flat --no-lobby --fresh --claude=/bin/false >"$OUT/godot.log" 2>&1 &
+setsid "$GODOT" --headless --path game --xr-mode off -- --flat --no-lobby --fresh --port="$PORT" --claude=/bin/false >"$OUT/godot.log" 2>&1 &
 APP=$!
 trap 'kill -- -$APP 2>/dev/null' EXIT
 

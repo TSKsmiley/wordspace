@@ -20,7 +20,9 @@ Target hardware is the Valve Steam Frame (standalone, SteamOS on arm64). During 
 
 ## Lobby and tutorial
 
-Wordspace opens in a **lobby**: a night-sky platform with five cards, **Continue** (the world you played last), **Worlds** (all your saved worlds), **New world**, **Tutorial** and **Exit**. Point at a card and pull the trigger (click on flatscreen), poke the push button on the pedestal in front of it, or hold push to talk and say "continue", "worlds", "new world" ("new world called castle" names it), "open castle", "tutorial" or "exit".
+Wordspace opens in a **lobby**: a night-sky platform with six cards, **Continue** (the world you played last), **Worlds** (all your saved worlds), **New world**, **Tutorial**, **Settings** and **Exit**. Point at a card and pull the trigger (click on flatscreen), poke the push button on the pedestal in front of it, or hold push to talk and say "continue", "worlds", "new world" ("new world called castle" names it), "open castle", "tutorial", "settings" or "exit".
+
+**Pick the Claude model:** the lobby's **Settings > Model** card shows which Claude model builds for you and opens the choices: Default (what Claude Code picks), Fable, Opus, Sonnet and Haiku. Point and pull the trigger, or say "use sonnet" / "switch model to opus" / "use the default model" anywhere in the lobby. The choice is saved in `user://settings.cfg` (`[claude] model`) and passed to Claude Code as `--model <alias>`. Switching restarts the Claude session, so anything it was in the middle of is lost; your worlds are kept. `--claude-model=NAME` (an alias or a full model id) beats the saved choice (`--model=` was already taken by the whisper model). Code: `src/claude_model.*`.
 
 **Several worlds:** every world has its own save slot (`user://saves/<name>/`) and saves itself every 30 s, when you go back to the lobby and on quit, so starting a new world never replaces another one. A new world without a name is called "World 1", "World 2" and so on; a name that is taken gets a number ("castle 2"). The Worlds page shows six worlds at a time (name, when it was saved, how many objects), the one played last first; point at one and pull the trigger, or just say its name, "more" or "back". Saves from before 0.2.0 (one `_autosave`) are moved into their world's slot on the first launch; whatever that replaces is kept in `saves/_backup/`. In a world, saying just "lobby", "main menu" or "go back to the lobby" saves and returns here; anything longer ("build a lobby with a desk") still goes to Claude. Autosave is off while the lobby shows, so it never overwrites your last world. If `ANTHROPIC_API_KEY` is set, the lobby shows a warning under the title: Claude Code then bills that API key instead of your Claude subscription.
 
@@ -176,7 +178,7 @@ godot --path game --xr-mode off -- --flat
 
 `--xr-mode off` stops Godot from trying OpenXR at all. Without a headset Godot falls back to flatscreen on its own; the "OpenXR failed to start" popup is turned off in the project settings.
 
-Options after `--`: `--flat` forces flatscreen, `--port=7878` sets the MCP port, `--say="put a cube there"` sends one request from the crosshair two seconds after start (for tests), `--claude=/path/to/claude` picks a Claude Code binary (default: `claude` on PATH, then `~/.local/bin/claude`), `--world=NAME` uses the world folder `user://worlds/NAME` instead of `default`.
+Options after `--`: `--flat` forces flatscreen, `--port=7878` sets the MCP port, `--say="put a cube there"` sends one request from the crosshair two seconds after start (for tests), `--claude=/path/to/claude` picks a Claude Code binary (default: `claude` on PATH, then `~/.local/bin/claude`), `--claude-model=opus` picks its model for this run, `--world=NAME` uses the world folder `user://worlds/NAME` instead of `default`.
 
 ## Build for the Steam Frame (arm64)
 

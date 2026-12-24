@@ -729,7 +729,9 @@ void Lobby::rebuild_cards() {
 	cards_root = memnew(Node3D);
 	cards_root->set_name("cards");
 	root->add_child(cards_root);
-	if (worlds_page) {
+	if (const LobbySetting *os = open_options()) {
+		build_option_cards(*os);
+	} else if (worlds_page) {
 		build_worlds_cards();
 	} else if (settings_page) {
 		build_settings_cards();
@@ -759,7 +761,7 @@ void Lobby::build_menu_cards() {
 		{ "worlds", "Worlds", "", Color(0.75, 0.45, 1.0), "worlds" },
 		{ "new", "New world", "Start an empty world.\nSay \"new world called ...\" to name it.", Color(0.35, 0.65, 1.0), "new world" },
 		{ "tutorial", "Tutorial", "Learn the basics in a few minutes.", Color(1.0, 0.7, 0.25), "tutorial" },
-		{ "settings", "Settings", "Comfort and other options.", Color(0.6, 0.85, 0.95), "settings" },
+		{ "settings", "Settings", "Comfort, voice and Claude's model.", Color(0.6, 0.85, 0.95), "settings" },
 		{ "exit", "Exit", "Close Wordspace.", Color(1.0, 0.35, 0.5), "exit" },
 	};
 	const double angles[] = { -60.0, -36.0, -12.0, 12.0, 36.0, 60.0 };
@@ -900,8 +902,8 @@ void Lobby::build_settings_cards() {
 		double deg = n == 1 ? 0.0 : -24.0 + 48.0 * k / std::max(1, n - 1);
 		MenuCard *c = cards.add(cards_root, "setting:" + st.id, st.title, "", Color(0.6, 0.85, 0.95), Vector2(0.9, 0.7), place(deg, 1.5));
 		c->title->set_font_size(48);
-		c->title->set_position(Vector3(0, 0.06, 0.02));
-		c->subtitle->set_position(Vector3(0, -0.12, 0.02));
+		c->title->set_position(Vector3(0, 0.18, 0.02));
+		c->subtitle->set_position(Vector3(0, -0.07, 0.02)); // up to four lines
 	}
 	cards.add(cards_root, "back", "Back", "To the main menu.", Color(0.6, 0.65, 0.75), Vector2(0.5, 0.6), place(-56.0, 1.5));
 	Label3D *hint = add_label(cards_root, "settings_hint", "Point at a setting and pull the trigger to switch it, or say e.g. \"reduced motion on\". Say \"back\" for the menu.",
@@ -909,8 +911,77 @@ void Lobby::build_settings_cards() {
 	hint->set_modulate(Color(0.7, 0.72, 0.85, 0.85));
 }
 
+const LobbySetting *Lobby::open_options() const {
+	if (settings_page && !options_page.is_empty()) {
+		for (const LobbySetting &st : links.settings) {
+			if (st.id == options_page) {
+				return &st;
+			}
+		}
+	}
+	return nullptr;
+}
+
+// The choices of one setting in a row, the one in use marked, with Back on the left.
+void Lobby::build_option_cards(const LobbySetting &p_setting) {
+	const Vector3 eye(0, EYE_HEIGHT, 0);
+	const double card_r = 2.4;
+	auto place = [&](double p_deg, double p_y) {
+		double a = Math::deg_to_rad(p_deg);
+		Vector3 pos(std::sin(a) * card_r, p_y, -std::cos(a) * card_r);
+		return Transform3D(Basis::looking_at(pos - eye, Vector3(0, 1, 0)), pos);
+	};
+	Label3D *heading = add_label(cards_root, "options_heading", p_setting.title, 64, 0.0024, Vector3(0, 2.3, -2.3));
+	heading->set_modulate(Color(0.8, 0.92, 1.0));
+	const int n = (int)p_setting.options.size();
+	const double step = 17.0;
+	for (int k = 0; k < n; k++) {
+		const LobbySetting::Option &o = p_setting.options[k];
+		MenuCard *c = cards.add(cards_root, "option:" + o.id, o.title, "", Color(0.6, 0.85, 0.95), Vector2(0.64, 0.6), place((k - (n - 1) / 2.0) * step, 1.5));
+		c->title->set_font_size(64);
+		c->title->set_position(Vector3(0, 0.12, 0.02));
+		c->subtitle->set_font_size(42);
+		c->subtitle->set_position(Vector3(0, -0.09, 0.02));
+	}
+	cards.add(cards_root, "back", "Back", "To the settings.", Color(0.6, 0.65, 0.75), Vector2(0.5, 0.6), place(-56.0, 1.5));
+	Label3D *hint = add_label(cards_root, "options_hint", p_setting.off_text, 40, 0.0018, Vector3(0, 0.78, -2.35));
+	hint->set_modulate(Color(0.7, 0.72, 0.85, 0.85));
+}
+
+void Lobby::show_options(const String &p_id) {
+	settings_page = true;
+	worlds_page = false;
+	options_page = p_id;
+	rebuild_cards();
+	if (links.status) {
+		links.status(links.xr ? "Point at one and pull the trigger, or say its name." : "Click one, or say its name.");
+	}
+}
+
+bool Lobby::pick_option(const LobbySetting &p_setting, const String &p_option) {
+	for (const LobbySetting::Option &o : p_setting.options) {
+		if (o.id != p_option || !p_setting.pick) {
+			continue;
+		}
+		String msg = p_setting.pick(p_option);
+		refresh_cards();
+		if (links.status) {
+			links.status(msg);
+		}
+		if (links.say) {
+			links.say(msg);
+		}
+		return true;
+	}
+	return false;
+}
+
 bool Lobby::toggle_setting(const String &p_id, int p_on) {
 	for (const LobbySetting &st : links.settings) {
+		if (st.id == p_id && !st.options.empty()) {
+			show_options(p_id);
+			return true;
+		}
 		if (st.id == p_id && st.action) {
 			st.action();
 			refresh_cards();
@@ -937,7 +1008,7 @@ bool Lobby::toggle_setting(const String &p_id, int p_on) {
 void Lobby::refresh_cards() {
 	for (const LobbySetting &st : links.settings) {
 		if (MenuCard *sc = cards.find("setting:" + st.id)) {
-			if (st.action) {
+			if (st.action || !st.options.empty()) {
 				String v = st.value ? st.value() : String();
 				sc->title->set_text(st.title + (v.is_empty() ? String() : ": " + v));
 				sc->subtitle->set_text(st.on_text);
@@ -946,6 +1017,15 @@ void Lobby::refresh_cards() {
 			bool on = st.get && st.get();
 			sc->title->set_text(st.title + String(on ? ": On" : ": Off"));
 			sc->subtitle->set_text(on ? st.on_text : st.off_text);
+		}
+	}
+	if (const LobbySetting *os = open_options()) {
+		String now = os->current ? os->current() : String();
+		for (const LobbySetting::Option &o : os->options) {
+			if (MenuCard *oc = cards.find("option:" + o.id)) {
+				oc->subtitle->set_text(o.detail + (o.id == now ? String("\n> in use") : String()));
+				oc->title->set_modulate(o.id == now ? Color(1.0, 0.95, 0.6) : Color(0.95, 0.97, 1.0));
+			}
 		}
 	}
 	if (MenuCard *w = cards.find("worlds")) {
@@ -978,6 +1058,7 @@ void Lobby::teardown() {
 	cards_root = nullptr;
 	worlds_page = false;
 	settings_page = false;
+	options_page = "";
 	floaters.clear();
 	title = nullptr;
 	root->get_parent()->remove_child(root);
@@ -1066,12 +1147,31 @@ bool Lobby::handle_speech(const String &p_text) {
 				}
 				auto has = [&](const char *x) { return low.find(std::string(" ") + x + " ") != std::string::npos; };
 				int on = has("off") || has("disable") || has("stop") || has("no") ? 0 : has("on") || has("enable") || has("start") || has("use") ? 1 : -1;
-				if (!settings_page) {
+				if (!settings_page || !options_page.is_empty()) {
 					settings_page = true;
 					worlds_page = false;
+					options_page = "";
 					rebuild_cards();
 				}
 				toggle_setting(st.id, on);
+				return true;
+			}
+		}
+		// "use sonnet", "change the model"; not "new world called sonnet" or "open opus".
+		if (cmd.choice != LobbyChoice::Open && cmd.name.is_empty()) {
+			for (const LobbySetting &st : links.settings) {
+				std::string picked = st.parse ? st.parse(to_std(p_text), open_options() == &st) : std::string();
+				if (picked.empty()) {
+					continue;
+				}
+				if (busy) {
+					return true; // already on the way into a world
+				}
+				if (picked == "?") {
+					show_options(st.id);
+				} else {
+					pick_option(st, to_godot(picked));
+				}
 				return true;
 			}
 		}
@@ -1103,6 +1203,15 @@ bool Lobby::handle_speech(const String &p_text) {
 		if (cmd.choice != LobbyChoice::Lobby) {
 			return false;
 		}
+	} else if (cmd.choice == LobbyChoice::None && open_options()) {
+		String help = "Say one of the names, or \"back\".";
+		if (links.status) {
+			links.status("\"" + p_text + "\"\n" + help);
+		}
+		if (links.say) {
+			links.say("Say one of the names, or back.");
+		}
+		return true;
 	} else if (cmd.choice == LobbyChoice::None) {
 		if (links.status) {
 			links.status("\"" + p_text + "\"\n" + (worlds_page ? String("Say a world's name, \"more\" or \"back\".")
@@ -1235,6 +1344,7 @@ bool Lobby::choose(LobbyChoice p_choice, const String &p_name, std::string &r_er
 			}
 			settings_page = true;
 			worlds_page = false;
+			options_page = "";
 			rebuild_cards();
 			if (links.status) {
 				links.status(links.xr ? "Settings. Point at one and pull the trigger to switch it." : "Settings. Click one to switch it.");
@@ -1247,7 +1357,11 @@ bool Lobby::choose(LobbyChoice p_choice, const String &p_name, std::string &r_er
 			if (!active()) {
 				return true;
 			}
+			if (p_choice == LobbyChoice::Back && open_options()) {
+				return choose(LobbyChoice::Settings, "", r_error); // from the choices to the Settings page
+			}
 			settings_page = false;
+			options_page = "";
 			if (p_choice == LobbyChoice::Worlds) {
 				if (!links.slots.list || links.slots.list().empty()) {
 					r_error = "There are no saved worlds yet. Say new world to start one.";
@@ -1303,6 +1417,14 @@ bool Lobby::activate(const String &p_id, std::string &r_error) {
 	if (p_id.begins_with("setting:")) {
 		if (!toggle_setting(p_id.substr(8), -1)) {
 			r_error = "That setting is not available.";
+			return false;
+		}
+		return true;
+	}
+	if (p_id.begins_with("option:")) {
+		const LobbySetting *os = open_options();
+		if (!os || !pick_option(*os, p_id.substr(7))) {
+			r_error = "That choice is not available.";
 			return false;
 		}
 		return true;
@@ -1364,8 +1486,14 @@ json Lobby::state() const {
 		cs.push_back({ { "id", to_std(c->id) }, { "enabled", c->enabled }, { "hovered", c->hovered },
 				{ "title", to_std(c->title ? c->title->get_text() : String()) }, { "subtitle", to_std(c->subtitle ? c->subtitle->get_text() : String()) } });
 	}
-	return { { "active", active() }, { "busy", busy }, { "fading", fade_dir != 0 }, { "can_continue", can_continue() },
-		{ "world", to_std(current_world) }, { "cards", cs }, { "page", worlds_page ? "worlds" : settings_page ? "settings" : "menu" }, { "worlds_offset", worlds_offset }, { "api_key_warning", api_key_in_use() }, { "version", version() },
+	json chosen = json::object(); // e.g. {"model": "opus"}
+	for (const LobbySetting &st : links.settings) {
+		if (st.current) {
+			chosen[to_std(st.id)] = to_std(st.current());
+		}
+	}
+	return { { "active", active() }, { "busy", busy }, { "chosen", chosen }, { "fading", fade_dir != 0 }, { "can_continue", can_continue() },
+		{ "world", to_std(current_world) }, { "cards", cs }, { "page", worlds_page ? "worlds" : open_options() ? to_std(options_page) : settings_page ? "settings" : "menu" }, { "worlds_offset", worlds_offset }, { "api_key_warning", api_key_in_use() }, { "version", version() },
 		{ "world_visible", links.objects ? links.objects->is_visible() : true }, { "lobby_sky_intact", lobby_sky_intact() } };
 }
 

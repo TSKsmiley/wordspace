@@ -64,6 +64,19 @@ struct LobbySetting {
 	// pressing it calls action, and the card shows value() ("Ryan") under its title.
 	std::function<void()> action;
 	std::function<String()> value;
+	// A card that opens a page of choices (e.g. the Claude model), one of which is current().
+	// pick(id) switches to one and returns what to tell the user.
+	struct Option {
+		String id;
+		String title;
+		String detail;
+	};
+	std::vector<Option> options;
+	std::function<String()> current; // the id of the option in use
+	std::function<String(const String &)> pick;
+	// Spoken text -> an option's id, "?" to show the choices, or "" if it is about something
+	// else. The bool is true while this setting's choices are showing.
+	std::function<std::string(const std::string &, bool)> parse;
 };
 
 // What the lobby needs from world save/load. Each hook may be left empty: the
@@ -192,6 +205,10 @@ private:
 	void build_menu_cards();
 	void build_worlds_cards();
 	void build_settings_cards();
+	void build_option_cards(const LobbySetting &p_setting);
+	const LobbySetting *open_options() const; // the setting whose choices are showing, or null
+	void show_options(const String &p_id);
+	bool pick_option(const LobbySetting &p_setting, const String &p_option);
 	bool toggle_setting(const String &p_id, int p_on); // p_on: 1 on, 0 off, -1 flip
 	void rebuild_cards(); // for the current page
 	bool activate(const String &p_card_id, std::string &r_error); // a card was clicked or poked
@@ -213,6 +230,7 @@ private:
 	MenuCards cards;
 	bool worlds_page = false; // showing the saved worlds instead of the main cards
 	bool settings_page = false; // showing the Settings page
+	String options_page; // on the Settings page: id of the setting whose choices are showing
 	int worlds_offset = 0; // first world shown
 	std::vector<WorldEntry> world_list; // as last listed
 	// The world's scenery (sky, sun, floor) is found afresh each time, because loading a

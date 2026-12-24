@@ -95,6 +95,33 @@ def screenshot(name, **kw):
     print("     screenshot", path)
 
 
+# A stand-in for Claude Code: notes the --model it was started with, then waits for input like the real one.
+def make_fake_claude(folder):
+    path = os.path.join(folder, "fake_claude.sh")
+    with open(path, "w") as f:
+        f.write(f"""#!/bin/sh
+model=none
+while [ $# -gt 0 ]; do [ "$1" = --model ] && model=$2; shift; done
+echo "$model $$" >> {folder}/claude_starts.txt
+exec cat > /dev/null
+""")
+    os.chmod(path, 0o755)
+    return path
+
+
+def claude_starts(folder=tmp):
+    """[(model, pid)] for every time the app started Claude."""
+    path = os.path.join(folder, "claude_starts.txt")
+    return [tuple(l.split()) for l in open(path)] if os.path.exists(path) else []
+
+
+def alive(pid):
+    try:
+        return open(f"/proc/{pid}/stat").read().rsplit(")", 1)[1].split()[0] != "Z"
+    except OSError:
+        return False
+
+
 cmd = [opt.godot]
 if shutil.which("xvfb-run") and not os.environ.get("DISPLAY"):
     cmd = ["xvfb-run", "-a", "-s", "-screen 0 1280x720x24", opt.godot, "--rendering-driver", "opengl3"]
@@ -105,7 +132,7 @@ subprocess.run([opt.godot, "--headless", "--path", os.path.join(ROOT, "game"), "
 log_path = os.path.join(tmp, "godot.log")
 log = open(log_path, "w")
 app = subprocess.Popen(cmd + ["--xr-mode", "off", "--path", os.path.join(ROOT, "game"), "--",
-                              "--flat", "--claude=/bin/true", "--mute", f"--port={opt.port}", "--test-tools"],
+                              "--flat", f"--claude={make_fake_claude(tmp)}", "--mute", f"--port={opt.port}", "--test-tools"],
                        env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 try:
     for _ in range(150):
@@ -152,6 +179,56 @@ try:
     check(r["handled"] and r["state"]["active"], "unrelated speech in the lobby stays in the lobby", r)
     r = lobby("say", text="continue")
     check(r["state"]["active"], "continue with no saved world stays in the lobby", r)
+
+    # ---- the Claude model: Settings > Model, or by voice
+    check(s["chosen"].get("model") == "default" and [m for m, _ in claude_starts()] == ["none"],
+          "Claude starts without --model by default", [s["chosen"], claude_starts()])
+    s = lobby("press", option="settings")
+    mc = next((c for c in s["cards"] if c["id"] == "setting:model"), None)
+    check(mc and mc["title"] == "Model: Default", "the Settings page has a Model card showing the choice", s)
+    screenshot("settings.jpg", **{"from": "custom", "position": [0, 1.6, 0.4], "look_at": [0, 1.45, -2.4], "fov": 85})
+    s = lobby("press", option="setting:model")
+    check(s["page"] == "model" and [c["id"] for c in s["cards"]] ==
+          ["option:default", "option:fable", "option:opus", "option:sonnet", "option:haiku", "back"], "the Model card opens the choices", s)
+    check("in use" in s["cards"][0]["subtitle"] and "in use" not in s["cards"][2]["subtitle"], "the model in use is marked", s)
+    # click Opus with the trigger, as a user would
+    lobby("look_at", option="option:opus")
+    time.sleep(0.2)
+    tool("test_input", button="trigger", hand="right", down=True)
+    time.sleep(0.2)
+    tool("test_input", button="trigger", hand="right", down=False)
+    s = wait_for(lambda: (lambda x: x if x["chosen"]["model"] == "opus" else None)(lobby()))
+    check(s and "in use" in s["cards"][2]["subtitle"], "clicking Opus picks it", lobby())
+    wait_for(lambda: len(claude_starts()) == 2)
+    st = claude_starts()
+    check([m for m, _ in st] == ["none", "opus"], "Claude is restarted with --model opus", st)
+    check(wait_for(lambda: not alive(st[0][1])) and alive(st[1][1]), "the old Claude is gone, the new one runs", st)
+    time.sleep(0.3)
+    screenshot("model.jpg", **{"from": "custom", "position": [0, 1.6, 0.4], "look_at": [0, 1.45, -2.4], "fov": 85})
+    lobby("press", option="option:opus")
+    time.sleep(0.3)
+    check(len(claude_starts()) == 2, "picking the model in use does not restart Claude", claude_starts())
+    cfg = open(os.path.join(tmp, "godot", "app_userdata", "Wordspace", "settings.cfg")).read().replace(" ", "")
+    check('model="opus"' in cfg, "the choice is saved in settings.cfg", cfg)
+    r = lobby("say", text="Sonnet.")
+    check(r["state"]["chosen"]["model"] == "sonnet", "on the page a name alone picks it", r)
+    s = lobby("press", option="back")
+    check(s["page"] == "settings", "Back goes to the Settings page", s)
+    check(any(c["title"] == "Model: Sonnet" for c in s["cards"]), "the Model card shows the new choice", s)
+    s = lobby("press", option="back")
+    check(s["page"] == "menu", "Back again goes to the main cards", s)
+    r = lobby("say", text="Switch model from Sonnet to Haiku, please.")
+    check(r["state"]["chosen"]["model"] == "haiku" and r["state"]["page"] == "menu", "\"switch model to haiku\" works from the main cards", r)
+    r = lobby("say", text="change the model")
+    check(r["state"]["page"] == "model", "\"change the model\" shows the choices", r)
+    lobby("say", text="back")
+    lobby("say", text="back")
+    r = lobby("say", text="use the default model")
+    check(r["state"]["chosen"]["model"] == "default" and r["state"]["page"] == "menu", "\"use the default model\" goes back to the default", r)
+    wait_for(lambda: len(claude_starts()) == 5)
+    check([m for m, _ in claude_starts()] == ["none", "opus", "sonnet", "haiku", "none"], "each change restarted Claude once", claude_starts())
+    lobby("say", text="use sonnet")
+    wait_for(lambda: len(claude_starts()) == 6)
 
     # ---- New by voice, with a name
     r = lobby("say", text="new world called castle")
@@ -397,6 +474,7 @@ try:
     try:
         code = app.wait(timeout=6)
         check(code == 0, "Exit closes the app cleanly", code)
+        check(not any(alive(p) for _, p in claude_starts()), "no Claude process is left behind", claude_starts())
     except subprocess.TimeoutExpired:
         check(False, "Exit closes the app")
 finally:
@@ -425,10 +503,12 @@ def seed(slug, meta):
 seed("_autosave", {"name": "last session", "world_name": "Tower and Car", "saved_at": "2026-12-17 10:00:00", "objects": 3})
 seed("tower-and-car", {"name": "tower-and-car", "world_name": "Tower and Car", "saved_at": "2026-12-16 09:00:00", "objects": 2})
 seed("garden", {"name": "Garden", "world_name": "Garden", "saved_at": "2026-12-15 09:00:00", "objects": 1})
+with open(os.path.join(os.path.dirname(saves), "settings.cfg"), "w") as f:
+    f.write('[claude]\n\nmodel="opus"\n')
 env = dict(os.environ, XDG_DATA_HOME=mig, HOME=mig)
 log = open(os.path.join(mig, "godot.log"), "w")
 app = subprocess.Popen(cmd + ["--xr-mode", "off", "--path", os.path.join(ROOT, "game"), "--",
-                              "--flat", "--claude=/bin/true", "--mute", f"--port={opt.port}", "--test-tools"],
+                              "--flat", f"--claude={make_fake_claude(mig)}", "--mute", f"--port={opt.port}", "--test-tools"],
                        env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
 try:
     for _ in range(150):
@@ -453,8 +533,13 @@ try:
     ids = [c["id"] for c in lobby()["cards"]]
     check(ids[:2] == ["world:tower-and-car", "world:garden"], "the migrated world is first on the Worlds page", ids)
     lobby("press", option="back")
+    check(s["chosen"]["model"] == "opus" and [m for m, _ in claude_starts(mig)] == ["opus"], "the saved model is used at the next start", claude_starts(mig))
     lobby("press", option="exit")
     app.wait(timeout=6)
+    # --claude-model= beats the saved choice
+    app = subprocess.Popen(app.args + ["--claude-model=haiku"], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    wait_for(lambda: len(claude_starts(mig)) == 2, 20.0)
+    check([m for m, _ in claude_starts(mig)] == ["opus", "haiku"], "--claude-model= beats the saved model", claude_starts(mig))
 finally:
     if app.poll() is None:
         os.killpg(app.pid, 9)

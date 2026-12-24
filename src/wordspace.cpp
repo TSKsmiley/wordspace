@@ -179,7 +179,11 @@ json schema_vec3(const char *desc) {
 Wordspace::Wordspace() = default;
 
 Wordspace::~Wordspace() {
-	claude.stop();
+	claude->stop();
+	for (std::thread &t : old_claudes) {
+		t.join();
+	}
+	old_claudes.clear();
 	mcp.stop();
 	behaviors.shutdown();
 }
@@ -223,9 +227,19 @@ void Wordspace::_ready() {
 				wordspace::devlog::dev() ? " (development mode)" : " (errors only; dev_mode = true in " + to_godot(wordspace::devlog::settings_path()) + " logs everything)");
 	}
 	bool force_flat = user_args.has("--flat");
+	{
+		// The model picked in the lobby (--claude-model= below still wins).
+		Ref<ConfigFile> cfg;
+		cfg.instantiate();
+		if (cfg->load("user://settings.cfg") == OK) {
+			claude_model = cfg->get_value("claude", "model", claude_model);
+		}
+	}
 	for (const String &a : user_args) {
 		if (a.begins_with("--claude=")) {
 			claude_path = a.substr(9); // e.g. a different Claude Code install
+		} else if (a.begins_with("--claude-model=")) {
+			claude_model = a.substr(15); // opus, sonnet, ... or a full id (--model= is the whisper model)
 		} else if (a.begins_with("--port=")) {
 			mcp_port = a.substr(7).to_int(); // MCP server port, default 7878
 		} else if (a.begins_with("--graphics=")) {
@@ -451,6 +465,22 @@ void Wordspace::setup_lobby(const PackedStringArray &p_args) {
 		};
 		ls.settings.push_back(vs);
 	}
+	{
+		// The Claude model: a page of choices. Switching restarts the Claude session.
+		wordspace::LobbySetting ms;
+		ms.id = "model";
+		ms.title = "Model";
+		ms.on_text = "The Claude model that builds for you.\nPoint here to pick another.";
+		ms.off_text = "Point at a model and pull the trigger, or say e.g. \"use sonnet\". Claude starts over on the new model; your worlds are kept.";
+		for (const wordspace::ClaudeModel &m : wordspace::claude_models()) {
+			ms.options.push_back({ m.alias, m.title, m.about });
+		}
+		ms.current = [this]() { return claude_model; };
+		ms.value = [this]() { return to_godot(wordspace::claude_model_title(to_std(claude_model))); };
+		ms.pick = [this](const String &alias) { return choose_claude_model(alias); };
+		ms.parse = [](const std::string &t, bool on_page) { return wordspace::parse_model_speech(t, on_page); };
+		ls.settings.push_back(ms);
+	}
 	lobby.setup(ls);
 
 	wordspace::Tutorial::Setup ts;
@@ -518,7 +548,11 @@ void Wordspace::_exit_tree() {
 	}
 	voice_playback.unref();
 	mic_capture.unref();
-	claude.stop();
+	claude->stop();
+	for (std::thread &t : old_claudes) {
+		t.join();
+	}
+	old_claudes.clear();
 	mcp.stop();
 	world_tools.on_exit(); // autosave while the world is still here, before behaviors shut down
 	behaviors.shutdown();
@@ -835,7 +869,7 @@ void Wordspace::start_mcp() {
 	UtilityFunctions::print(vformat("[wordspace] MCP server on http://127.0.0.1:%d/mcp", mcp_port));
 }
 
-void Wordspace::start_claude() {
+bool Wordspace::start_claude() {
 	// Folder Claude works in: one folder per world.
 	String world_dir = ProjectSettings::get_singleton()->globalize_path(world_res);
 	DirAccess::make_dir_recursive_absolute(world_dir);
@@ -846,7 +880,7 @@ void Wordspace::start_claude() {
 	Ref<FileAccess> f = FileAccess::open(config_path, FileAccess::WRITE);
 	if (f.is_null()) {
 		set_status("Could not write the MCP config file");
-		return;
+		return false;
 	}
 	f->store_string(to_godot(config.dump(2)));
 	f->close();
@@ -888,6 +922,10 @@ void Wordspace::start_claude() {
 		"--settings", BehaviorHost::claude_settings(), // file tools stay inside the world folder
 		"--append-system-prompt", std::string(SYSTEM_PROMPT) + BehaviorHost::system_prompt() + wordspace::RoomTools::system_prompt(),
 	};
+	if (!claude_model.is_empty() && claude_model != "default") {
+		args.push_back("--model");
+		args.push_back(to_std(claude_model));
+	}
 
 	// On the headset there is no interactive login: `claude setup-token` on a PC makes
 	// a long-lived token, saved as CLAUDE_CODE_OAUTH_TOKEN=... in this file. Any
@@ -911,13 +949,52 @@ void Wordspace::start_claude() {
 		}
 	}
 	std::string error;
-	if (!claude.start(to_std(program), args, to_std(world_dir), error)) {
+	if (!claude->start(to_std(program), args, to_std(world_dir), error)) {
 		set_status("Claude Code did not start: " + to_godot(error));
 		UtilityFunctions::push_error("[wordspace] " + to_godot(error));
-		return;
+		return false;
 	}
-	UtilityFunctions::print("[wordspace] Claude Code started: " + program);
+	UtilityFunctions::print("[wordspace] Claude Code started: " + program + " (model: " + claude_model + ")");
 	set_status(xr_active ? "Ready. Hold B or Y, point, and speak." : "Ready. Hold Space, aim the crosshair, and speak.");
+	return true;
+}
+
+void Wordspace::restart_claude() {
+	// The old process can take a second or more to go: end it on its own thread, so the headset never freezes.
+	std::shared_ptr<wordspace::ClaudeSession> old = std::move(claude);
+	old_claudes.emplace_back([old]() { old->stop(true); });
+	claude = std::make_unique<wordspace::ClaudeSession>();
+	if (turns_pending > 0) {
+		behaviors.end_turn(); // keep what it built so far as one undo step
+	}
+	turns_pending = 0;
+	queued_requests.clear();
+	turn_tool_calls = 0;
+	turn_last_tool = "";
+	turn_request = "";
+	lobby_after_turn = false;
+}
+
+String Wordspace::choose_claude_model(const String &p_alias) {
+	String name = to_godot(wordspace::claude_model_title(to_std(p_alias)));
+	const bool is_default = p_alias.is_empty() || p_alias == "default";
+	const bool same = p_alias == claude_model;
+	claude_model = p_alias;
+	{
+		Ref<ConfigFile> cfg;
+		cfg.instantiate();
+		cfg->load("user://settings.cfg");
+		cfg->set_value("claude", "model", p_alias);
+		cfg->save("user://settings.cfg");
+	}
+	if (!same) {
+		wordspace::devlog::event("claude_model", { { "model", to_std(p_alias) } });
+		restart_claude();
+		if (!start_claude()) {
+			return "Claude Code did not start.";
+		}
+	}
+	return is_default ? String("Claude Code picks the model.") : "Claude now runs on " + name + ".";
 }
 
 void Wordspace::_process(double p_delta) {
@@ -980,11 +1057,11 @@ void Wordspace::_process(double p_delta) {
 }
 
 void Wordspace::poll_claude() {
-	for (const std::string &line : claude.take_stderr_lines()) {
+	for (const std::string &line : claude->take_stderr_lines()) {
 		UtilityFunctions::print("[claude stderr] " + to_godot(line));
 		wordspace::devlog::always("claude_stderr", { { "text", wordspace::devlog::clip(line, 2000) } });
 	}
-	for (const std::string &line : claude.take_stdout_lines()) {
+	for (const std::string &line : claude->take_stdout_lines()) {
 		Variant parsed = JSON::parse_string(to_godot(line));
 		if (parsed.get_type() != Variant::DICTIONARY) {
 			UtilityFunctions::print("[claude] " + to_godot(line));
@@ -1384,7 +1461,7 @@ void Wordspace::dispatch_turn(const String &p_spoken, const std::string &p_messa
 														  { "context", wordspace::devlog::clip(ctx == std::string::npos ? std::string() : p_message.substr(ctx + 2), 6000) },
 														  { "queued_while_busy", turns_pending > 0 } });
 	}
-	if (!claude.send_user_text(p_message)) {
+	if (!claude->send_user_text(p_message)) {
 		set_status("Claude Code is not running");
 		return;
 	}
