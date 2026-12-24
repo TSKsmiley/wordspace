@@ -74,6 +74,9 @@ struct LobbySetting {
 	std::vector<Option> options;
 	std::function<String()> current; // the id of the option in use
 	std::function<String(const String &)> pick;
+	// Optional: a question to answer with yes before pick(id) ("This will restart Claude.
+	// Are you sure?"), or "" to go ahead without asking.
+	std::function<String(const String &)> confirm;
 	// Spoken text -> an option's id, "?" to show the choices, or "" if it is about something
 	// else. The bool is true while this setting's choices are showing.
 	std::function<std::string(const std::string &, bool)> parse;
@@ -207,8 +210,9 @@ private:
 	void build_settings_cards();
 	void build_option_cards(const LobbySetting &p_setting);
 	const LobbySetting *open_options() const; // the setting whose choices are showing, or null
-	void show_options(const String &p_id);
-	bool pick_option(const LobbySetting &p_setting, const String &p_option);
+	void show_options(String p_id); // by value: a godot::String loses its text when assigned to itself
+	void build_confirm_cards(const LobbySetting &p_setting);
+	bool pick_option(const LobbySetting &p_setting, String p_option, bool p_confirmed = false);
 	bool toggle_setting(const String &p_id, int p_on); // p_on: 1 on, 0 off, -1 flip
 	void rebuild_cards(); // for the current page
 	bool activate(const String &p_card_id, std::string &r_error); // a card was clicked or poked
@@ -231,6 +235,8 @@ private:
 	bool worlds_page = false; // showing the saved worlds instead of the main cards
 	bool settings_page = false; // showing the Settings page
 	String options_page; // on the Settings page: id of the setting whose choices are showing
+	String pending_option; // on that page: the choice waiting for "are you sure?"
+	String pending_question;
 	int worlds_offset = 0; // first world shown
 	std::vector<WorldEntry> world_list; // as last listed
 	// The world's scenery (sky, sun, floor) is found afresh each time, because loading a

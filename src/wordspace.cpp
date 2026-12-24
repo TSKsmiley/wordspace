@@ -477,6 +477,12 @@ void Wordspace::setup_lobby(const PackedStringArray &p_args) {
 		}
 		ms.current = [this]() { return claude_model; };
 		ms.value = [this]() { return to_godot(wordspace::claude_model_title(to_std(claude_model))); };
+		ms.confirm = [this](const String &alias) {
+			if (alias == claude_model) {
+				return String(); // already on it: nothing restarts
+			}
+			return String("This will restart Claude. Are you sure?") + (turns_pending > 0 ? " Claude is still working on your last request, and that will be lost." : "");
+		};
 		ms.pick = [this](const String &alias) { return choose_claude_model(alias); };
 		ms.parse = [](const std::string &t, bool on_page) { return wordspace::parse_model_speech(t, on_page); };
 		ls.settings.push_back(ms);

@@ -730,7 +730,11 @@ void Lobby::rebuild_cards() {
 	cards_root->set_name("cards");
 	root->add_child(cards_root);
 	if (const LobbySetting *os = open_options()) {
-		build_option_cards(*os);
+		if (pending_option.is_empty()) {
+			build_option_cards(*os);
+		} else {
+			build_confirm_cards(*os);
+		}
 	} else if (worlds_page) {
 		build_worlds_cards();
 	} else if (settings_page) {
@@ -948,20 +952,70 @@ void Lobby::build_option_cards(const LobbySetting &p_setting) {
 	hint->set_modulate(Color(0.7, 0.72, 0.85, 0.85));
 }
 
-void Lobby::show_options(const String &p_id) {
+// "Are you sure?" before a choice that costs something, with Yes and No.
+void Lobby::build_confirm_cards(const LobbySetting &p_setting) {
+	const Vector3 eye(0, EYE_HEIGHT, 0);
+	const double card_r = 2.4;
+	auto place = [&](double p_deg, double p_y) {
+		double a = Math::deg_to_rad(p_deg);
+		Vector3 pos(std::sin(a) * card_r, p_y, -std::cos(a) * card_r);
+		return Transform3D(Basis::looking_at(pos - eye, Vector3(0, 1, 0)), pos);
+	};
+	String name = pending_option;
+	for (const LobbySetting::Option &o : p_setting.options) {
+		if (o.id == pending_option) {
+			name = o.title;
+		}
+	}
+	Label3D *heading = add_label(cards_root, "confirm_heading", "Switch to " + name + "?", 64, 0.0024, Vector3(0, 2.4, -2.3));
+	heading->set_modulate(Color(0.8, 0.92, 1.0));
+	Label3D *question = add_label(cards_root, "confirm_question", pending_question, 44, 0.0022, Vector3(0, 2.08, -2.3));
+	question->set_width(2.2 / 0.0022);
+	question->set_autowrap_mode(TextServer::AUTOWRAP_WORD_SMART);
+	MenuCard *yes = cards.add(cards_root, "yes", "Yes", "Switch to " + name + ".", Color(0.45, 1.0, 0.55), Vector2(0.76, 0.5), place(-11.0, 1.4));
+	MenuCard *no = cards.add(cards_root, "no", "No", "Keep it as it is.", Color(1.0, 0.45, 0.5), Vector2(0.76, 0.5), place(11.0, 1.4));
+	for (MenuCard *c : { yes, no }) {
+		c->title->set_position(Vector3(0, 0.05, 0.02));
+		c->subtitle->set_position(Vector3(0, -0.11, 0.02));
+	}
+	Label3D *hint = add_label(cards_root, "confirm_hint", "Point and pull the trigger, or say \"yes\" or \"no\".", 40, 0.0018, Vector3(0, 0.88, -2.35));
+	hint->set_modulate(Color(0.7, 0.72, 0.85, 0.85));
+}
+
+void Lobby::show_options(String p_id) {
 	settings_page = true;
 	worlds_page = false;
 	options_page = p_id;
+	pending_option = "";
 	rebuild_cards();
 	if (links.status) {
 		links.status(links.xr ? "Point at one and pull the trigger, or say its name." : "Click one, or say its name.");
 	}
 }
 
-bool Lobby::pick_option(const LobbySetting &p_setting, const String &p_option) {
+bool Lobby::pick_option(const LobbySetting &p_setting, String p_option, bool p_confirmed) {
 	for (const LobbySetting::Option &o : p_setting.options) {
 		if (o.id != p_option || !p_setting.pick) {
 			continue;
+		}
+		String question = p_setting.confirm && !p_confirmed ? p_setting.confirm(p_option) : String();
+		if (!question.is_empty()) {
+			settings_page = true;
+			worlds_page = false;
+			options_page = p_setting.id;
+			pending_option = p_option;
+			pending_question = question;
+			rebuild_cards();
+			if (links.status) {
+				links.status("Switch to " + o.title + "?\n" + question);
+			}
+			if (links.say) {
+				links.say("Switch to " + o.title + "? " + question);
+			}
+			return true;
+		}
+		if (p_confirmed) {
+			show_options(p_setting.id); // back to the choices, the new one marked
 		}
 		String msg = p_setting.pick(p_option);
 		refresh_cards();
@@ -1059,6 +1113,7 @@ void Lobby::teardown() {
 	worlds_page = false;
 	settings_page = false;
 	options_page = "";
+	pending_option = "";
 	floaters.clear();
 	title = nullptr;
 	root->get_parent()->remove_child(root);
@@ -1151,9 +1206,33 @@ bool Lobby::handle_speech(const String &p_text) {
 					settings_page = true;
 					worlds_page = false;
 					options_page = "";
+					pending_option = "";
 					rebuild_cards();
 				}
 				toggle_setting(st.id, on);
+				return true;
+			}
+		}
+		if (const LobbySetting *os = open_options(); os && !pending_option.is_empty() && !busy) {
+			// "Are you sure?": yes or no. Naming another choice instead asks about that one.
+			std::vector<std::string> w = words_of(to_std(p_text));
+			std::set<std::string> ws(w.begin(), w.end());
+			auto any = [&](std::initializer_list<const char *> p_any) {
+				for (const char *a : p_any) {
+					if (ws.count(a)) {
+						return true;
+					}
+				}
+				return false;
+			};
+			String named = os->parse ? to_godot(os->parse(to_std(p_text), true)) : String();
+			if (named.is_empty() && any({ "no", "nope", "nah", "cancel", "back", "keep", "stop", "dont", "never", "not" })) {
+				std::string err;
+				return choose(LobbyChoice::Back, "", err) || true;
+			}
+			if ((named.is_empty() || named == pending_option) && any({ "yes", "yeah", "yep", "yup", "sure", "ok", "okay", "confirm", "switch", "do" }) &&
+					!any({ "no", "dont", "not" })) {
+				pick_option(*os, pending_option, true);
 				return true;
 			}
 		}
@@ -1204,6 +1283,15 @@ bool Lobby::handle_speech(const String &p_text) {
 			return false;
 		}
 	} else if (cmd.choice == LobbyChoice::None && open_options()) {
+		if (!pending_option.is_empty()) {
+			if (links.status) {
+				links.status("\"" + p_text + "\"\nSay \"yes\" or \"no\".");
+			}
+			if (links.say) {
+				links.say("Say yes or no.");
+			}
+			return true;
+		}
 		String help = "Say one of the names, or \"back\".";
 		if (links.status) {
 			links.status("\"" + p_text + "\"\n" + help);
@@ -1345,6 +1433,7 @@ bool Lobby::choose(LobbyChoice p_choice, const String &p_name, std::string &r_er
 			settings_page = true;
 			worlds_page = false;
 			options_page = "";
+			pending_option = "";
 			rebuild_cards();
 			if (links.status) {
 				links.status(links.xr ? "Settings. Point at one and pull the trigger to switch it." : "Settings. Click one to switch it.");
@@ -1357,11 +1446,16 @@ bool Lobby::choose(LobbyChoice p_choice, const String &p_name, std::string &r_er
 			if (!active()) {
 				return true;
 			}
+			if (p_choice == LobbyChoice::Back && open_options() && !pending_option.is_empty()) {
+				show_options(options_page); // "no": back to the choices, nothing changed
+				return true;
+			}
 			if (p_choice == LobbyChoice::Back && open_options()) {
 				return choose(LobbyChoice::Settings, "", r_error); // from the choices to the Settings page
 			}
 			settings_page = false;
 			options_page = "";
+			pending_option = "";
 			if (p_choice == LobbyChoice::Worlds) {
 				if (!links.slots.list || links.slots.list().empty()) {
 					r_error = "There are no saved worlds yet. Say new world to start one.";
@@ -1429,6 +1523,14 @@ bool Lobby::activate(const String &p_id, std::string &r_error) {
 		}
 		return true;
 	}
+	if (p_id == "yes" || p_id == "no") {
+		const LobbySetting *os = open_options();
+		if (!os || pending_option.is_empty()) {
+			r_error = "There is nothing to answer.";
+			return false;
+		}
+		return p_id == "yes" ? pick_option(*os, pending_option, true) : choose(LobbyChoice::Back, "", r_error);
+	}
 	LobbyChoice ch = LobbyChoice::None;
 	if (p_id == "continue") ch = LobbyChoice::Continue;
 	else if (p_id == "new") ch = LobbyChoice::New;
@@ -1492,7 +1594,7 @@ json Lobby::state() const {
 			chosen[to_std(st.id)] = to_std(st.current());
 		}
 	}
-	return { { "active", active() }, { "busy", busy }, { "chosen", chosen }, { "fading", fade_dir != 0 }, { "can_continue", can_continue() },
+	return { { "active", active() }, { "busy", busy }, { "chosen", chosen }, { "asking", open_options() ? to_std(pending_option) : std::string() }, { "fading", fade_dir != 0 }, { "can_continue", can_continue() },
 		{ "world", to_std(current_world) }, { "cards", cs }, { "page", worlds_page ? "worlds" : open_options() ? to_std(options_page) : settings_page ? "settings" : "menu" }, { "worlds_offset", worlds_offset }, { "api_key_warning", api_key_in_use() }, { "version", version() },
 		{ "world_visible", links.objects ? links.objects->is_visible() : true }, { "lobby_sky_intact", lobby_sky_intact() } };
 }
