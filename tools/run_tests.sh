@@ -17,6 +17,22 @@ mkdir -p "$OUT"
 cd "$ROOT"
 export GODOT
 
+# Never open test windows on the desktop of whoever is using this computer (SHOW_WINDOWS=1 does).
+# xvfb-run gives each suite an invisible screen; without it, one gamescope with no output serves them
+# all; without either the suites run --headless and skip their screenshots.
+if [ -z "${SHOW_WINDOWS:-}" ] && [ -z "${IN_HIDDEN_SCREEN:-}" ]; then
+	unset DISPLAY WAYLAND_DISPLAY
+	if ! command -v xvfb-run >/dev/null && command -v gamescope >/dev/null; then
+		export IN_HIDDEN_SCREEN=1
+		rm -f "$OUT/exit_code"
+		ulimit -c 0 # gamescope crashes on its way out, after the tests are done
+		gamescope --backend headless -W 1280 -H 720 -- bash -c '"$@"; echo $? >"$OUT/exit_code"' _ "$ROOT/tools/run_tests.sh" "$GODOT" "$@" 2>"$OUT/gamescope.log"
+		exit "$(cat "$OUT/exit_code" 2>/dev/null || echo 1)" # gamescope's own exit code says nothing about the tests
+	fi
+fi
+# A Wayland window would open on the real desktop, so only the X screen counts in there.
+[ -n "${IN_HIDDEN_SCREEN:-}" ] && unset WAYLAND_DISPLAY
+
 ALL=(script_check behaviors world_tools physics performance devlog room_tools lobby locomotion voice_menu cancel images)
 SUITES=("$@")
 [ ${#SUITES[@]} -eq 0 ] && SUITES=("${ALL[@]}")
