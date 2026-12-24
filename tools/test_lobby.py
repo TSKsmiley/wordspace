@@ -103,7 +103,7 @@ def make_fake_claude(folder):
 model=none
 while [ $# -gt 0 ]; do [ "$1" = --model ] && model=$2; shift; done
 echo "$model $$" >> {folder}/claude_starts.txt
-exec cat > /dev/null
+exec cat 3>&1 > /dev/null
 """)
     os.chmod(path, 0o755)
     return path

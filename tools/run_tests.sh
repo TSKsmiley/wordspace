@@ -17,7 +17,7 @@ mkdir -p "$OUT"
 cd "$ROOT"
 export GODOT
 
-ALL=(script_check behaviors world_tools physics performance devlog room_tools lobby locomotion voice_menu images)
+ALL=(script_check behaviors world_tools physics performance devlog room_tools lobby locomotion voice_menu cancel images)
 SUITES=("$@")
 [ ${#SUITES[@]} -eq 0 ] && SUITES=("${ALL[@]}")
 
@@ -31,10 +31,11 @@ run_suite() {
 	physics) OUT="$OUT/physics" tools/test_physics.sh "$GODOT" ;;
 	performance) OUT="$OUT/performance" tools/test_performance.sh "$GODOT" ;;
 	devlog) OUT="$OUT/devlog" tools/test_devlog.sh "$GODOT" ;;
-	room_tools) XDG_DATA_HOME="$OUT/room_tools/userdata" OUT="$OUT/room_tools" tools/test_room_tools.sh "$GODOT" ;;
+	room_tools) rm -rf "$OUT/room_tools/userdata"; XDG_DATA_HOME="$OUT/room_tools/userdata" OUT="$OUT/room_tools" tools/test_room_tools.sh "$GODOT" ;;
 	lobby) python3 tools/test_lobby.py --godot "$GODOT" --out "$OUT/lobby" ;;
 	locomotion) python3 tools/test_locomotion.py --godot "$GODOT" ;;
 	voice_menu) python3 tools/test_voice_menu.py --godot "$GODOT" ;;
+	cancel) python3 tools/test_cancel.py --godot "$GODOT" ;;
 	images) OUT="$OUT/images" tools/test_images.sh "$GODOT" ;;
 	*) echo "unknown suite $1 (known: ${ALL[*]})"; return 1 ;;
 	esac

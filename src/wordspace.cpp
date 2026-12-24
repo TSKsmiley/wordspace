@@ -1343,7 +1343,44 @@ void Wordspace::log_event(const String &p_type, const Dictionary &p_data) {
 	world_tools.log(to_std(p_type), wordspace::variant_to_json(p_data, 1));
 }
 
+bool Wordspace::handle_cancel(const String &p_text) {
+	using wordspace::Cancel;
+	const Cancel c = wordspace::cancel_in_speech(to_std(p_text));
+	if (c == Cancel::No || (c == Cancel::Alone && lobby.active())) {
+		return false; // in the lobby a plain "cancel" goes back a page
+	}
+	String shown, spoken;
+	if (c == Cancel::Drop) {
+		shown = "Dropped: \"" + p_text + "\"";
+		spoken = "Cancelled.";
+	} else if (voice_menu.is_open()) {
+		voice_menu.activate("close");
+		shown = "Voice menu closed";
+	} else if (!queued_requests.empty()) {
+		// Said while Claude was busy, so not sent yet: take back the last one.
+		shown = "Dropped: \"" + queued_requests.back().spoken + "\"";
+		spoken = "Cancelled.";
+		queued_requests.pop_back();
+	} else if (turns_pending > 0) {
+		shown = "Claude is already on it.\nSay \"undo\" when it is done.";
+		spoken = "I'm already on it. Say undo when I'm done.";
+	} else {
+		shown = "Nothing to cancel.\nSay \"undo\" to take back the last change.";
+	}
+	clear_ghosts();
+	set_status(shown);
+	next_status_refresh = uptime + 2.5; // readable for a moment while Claude works on something else
+	wordspace::devlog::event("cancelled", { { "heard", to_std(p_text) }, { "shown", to_std(shown) } });
+	if (voice && !spoken.is_empty()) {
+		voice->say(to_std(spoken));
+	}
+	return true;
+}
+
 void Wordspace::send_with_context(const String &p_text, const json &p_pointing, const json &p_hands) {
+	if (handle_cancel(p_text)) {
+		return;
+	}
 	// "voice menu" / "choose a voice" opens the voice menu right away, in the lobby too.
 	if (wordspace::VoiceMenu::is_menu_request(to_std(p_text))) {
 		voice_menu.open();
@@ -2124,6 +2161,15 @@ ToolResult Wordspace::handle_tool(const std::string &p_name, const json &p_args)
 		Vector3 target = v(p_args.value("target", json()), pos + Vector3(0, 0, -1));
 		camera->look_at_from_position(pos, target, Vector3(0, 1, 0));
 		return { { { "position", vec_json(camera->get_global_position()) }, { "forward", vec_json(-camera->get_global_basis().get_column(2)) } }, false };
+	}
+	if (test_tools && p_name == "test_say") {
+		// A finished push-to-talk request without a microphone, and what became of it.
+		send_with_context(to_godot(p_args.value("text", std::string())), json::array());
+		json queued = json::array();
+		for (const QueuedRequest &q : queued_requests) {
+			queued.push_back(to_std(q.spoken));
+		}
+		return { { { "status", to_std(status_label ? status_label->get_text() : String()) }, { "turns_pending", turns_pending }, { "queued", queued } }, false };
 	}
 	if (test_tools && p_name == "test_fly") {
 		// Drives fly mode without a headset: optional "say" (a spoken command), "fly" (bool),

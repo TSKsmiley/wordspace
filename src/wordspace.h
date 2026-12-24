@@ -108,6 +108,7 @@ private:
 		String object_id;
 	};
 	void send_with_context(const String &p_text, const nlohmann::json &p_pointing, const nlohmann::json &p_hands = nlohmann::json::array());
+	bool handle_cancel(const String &p_text); // "..., cancel": true if the request was taken back
 	void setup_voice();
 	void record_pose();
 	void update_voice(double p_delta);

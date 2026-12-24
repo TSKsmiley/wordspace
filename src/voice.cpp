@@ -508,7 +508,7 @@ void Wordspace::talk_begin() {
 	if (mic_capture.is_valid()) {
 		mic_capture->clear_buffer();
 	}
-	set_status(speech.is_loaded() ? "Listening..." : "Voice is off: no whisper model (see README)");
+	set_status(speech.is_loaded() ? "Listening...\nEnd with \"cancel\" to drop it." : "Voice is off: no whisper model (see README)");
 }
 
 void Wordspace::talk_end() {
@@ -651,7 +651,8 @@ void Wordspace::on_transcript(const wordspace::Transcript &p_t) {
 						{ "spoken_s", std::round(talk_audio.size() / std::max(1.0, (double)talk_audio_rate) * 10.0) / 10.0 } });
 	}
 	if (!p_t.is_final) {
-		set_status("\"" + text + "\"");
+		bool dropping = wordspace::cancel_in_speech(p_t.text) == wordspace::Cancel::Drop;
+		set_status("\"" + text + "\"" + (dropping ? String("\nLet go to drop it.") : String()));
 		return;
 	}
 	demo_log("heard: " + text);

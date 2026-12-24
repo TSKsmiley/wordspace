@@ -74,6 +74,14 @@ private:
 // Removes a run of words that exactly repeats the run before it (a whisper glitch).
 void remove_repeats(std::vector<Word> &words);
 
+// "Put a sofa there, no wait, cancel": is this request taken back?
+enum class Cancel {
+	No,
+	Drop, // a request that ends with "cancel" / "cancel that" / "never mind"
+	Alone, // nothing but "cancel"
+};
+Cancel cancel_in_speech(const std::string &p_text);
+
 // Helpers for audio: mono downmix plus linear resample to 16 kHz.
 std::vector<float> resample_to_16k(const std::vector<float> &mono, double from_rate);
 

@@ -1,6 +1,7 @@
 #include "speech.h"
 
 #include <cmath>
+#include <initializer_list>
 
 #include <whisper.h>
 
@@ -223,6 +224,53 @@ static std::string norm_word(const std::string &s) {
 void SpeechRecognizer::set_vocabulary(const std::string &words) {
 	std::lock_guard<std::mutex> lock(mutex);
 	vocabulary = words.substr(0, 400);
+}
+
+Cancel cancel_in_speech(const std::string &p_text) {
+	std::vector<std::string> w;
+	std::string cur;
+	for (char c : p_text + " ") {
+		if (std::isalnum((unsigned char)c)) {
+			cur += (char)std::tolower((unsigned char)c);
+		} else if (c != '\'' && !cur.empty()) {
+			w.push_back(cur);
+			cur.clear();
+		}
+	}
+	auto drop_last = [&](std::initializer_list<const char *> p_any) {
+		for (const char *a : p_any) {
+			if (!w.empty() && w.back() == a) {
+				w.pop_back();
+				return true;
+			}
+		}
+		return false;
+	};
+	drop_last({ "please" });
+	std::vector<std::string> all = w;
+	drop_last({ "that", "this", "it" });
+	bool cancelled = drop_last({ "cancel" });
+	if (!cancelled) {
+		w = all;
+		cancelled = drop_last({ "nevermind" });
+		if (!cancelled && drop_last({ "mind" })) {
+			cancelled = drop_last({ "never" });
+		}
+	}
+	if (!cancelled) {
+		return Cancel::No;
+	}
+	// "a button that says cancel", "between OK and cancel", "don't cancel": the word itself, not a wish to stop.
+	static const char *part_of_request[] = { "say", "says", "saying", "said", "called", "named", "labeled", "labelled", "label",
+		"reads", "reading", "read", "titled", "text", "word", "button", "a", "the", "and", "or", "to", "with", "dont", "not", "for", "as" };
+	for (const char *p : part_of_request) {
+		if (!w.empty() && w.back() == p) {
+			return Cancel::No;
+		}
+	}
+	while (drop_last({ "no", "wait", "oh", "actually", "uh", "um", "just", "okay", "ok", "sorry", "please", "cancel", "stop", "hey", "claude" })) {
+	}
+	return w.empty() ? Cancel::Alone : Cancel::Drop;
 }
 
 void remove_repeats(std::vector<Word> &words) {
